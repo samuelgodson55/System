@@ -135,12 +135,7 @@ ALTER TABLE transactions ADD COLUMN IF NOT EXISTS parent_txn_id UUID REFERENCES 
 CREATE INDEX IF NOT EXISTS idx_transactions_component ON transactions(component_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_parent ON transactions(parent_txn_id);
 
-CREATE INDEX IF NOT EXISTS idx_transactions_item ON transactions(item_id);
-CREATE INDEX IF NOT EXISTS idx_transactions_event ON transactions(event_id);
-CREATE INDEX IF NOT EXISTS idx_transactions_created ON transactions(created_at);
 CREATE INDEX IF NOT EXISTS idx_transactions_recipient ON transactions(recipient);
-CREATE INDEX IF NOT EXISTS idx_items_sku ON items(sku);
-CREATE INDEX IF NOT EXISTS idx_items_category ON items(category);
 
 -- Units of measurement an item may be received / issued / returned in (base unit is
 -- always allowed). Created once; existing items are backfilled with their base unit plus
@@ -210,7 +205,6 @@ END $$;
 -- Speeds up outstanding-balance maths and per-item history as the ledger grows
 CREATE INDEX IF NOT EXISTS idx_transactions_item_recipient ON transactions(item_id, recipient, department);
 CREATE INDEX IF NOT EXISTS idx_transactions_created_desc ON transactions(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
 
 -- Company branding (name + site location). Key/value so more settings can be added later
 -- without another migration. Nothing is inserted: the app falls back to its old titles until
@@ -354,10 +348,29 @@ DO $$ BEGIN
 EXCEPTION WHEN others THEN NULL;
 END $$;
 
-CREATE INDEX IF NOT EXISTS idx_items_site ON items (site_id);
 CREATE INDEX IF NOT EXISTS idx_items_site_name ON items (site_id, name);
 CREATE INDEX IF NOT EXISTS idx_events_site ON events (site_id);
 CREATE INDEX IF NOT EXISTS idx_users_site ON users (site_id);
+
+-- ---- index tidy-up ---------------------------------------------------------------------------------
+-- Redundant indexes only slow every stock booking down (each insert/update maintains all of them):
+--   idx_transactions_item      is the leading column of idx_transactions_item_recipient
+--   idx_transactions_created   is covered by idx_transactions_created_desc (b-trees scan both ways)
+--   idx_items_sku              is covered by uq_items_site_sku (the old global SKU rule is gone)
+--   idx_items_name             is covered by idx_items_site_name
+--   idx_items_site             is covered by idx_items_site_name (site_id is its leading column)
+--   idx_transactions_event     is replaced by idx_transactions_event_created below
+DROP INDEX IF EXISTS idx_transactions_item;
+DROP INDEX IF EXISTS idx_transactions_created;
+DROP INDEX IF EXISTS idx_items_sku;
+DROP INDEX IF EXISTS idx_items_name;
+DROP INDEX IF EXISTS idx_items_site;
+DROP INDEX IF EXISTS idx_transactions_event;
+DROP INDEX IF EXISTS idx_items_category; -- every category query uses lower(btrim(category)), see below
+-- Category look-ups and counts compare lower(btrim(category)); item history and event logs are read newest-first.
+CREATE INDEX IF NOT EXISTS idx_items_category_norm ON items (lower(btrim(category)));
+CREATE INDEX IF NOT EXISTS idx_transactions_item_created ON transactions (item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_event_created ON transactions (event_id, created_at DESC) WHERE event_id IS NOT NULL;
 `
 
 /** Apply the schema using a pg client or pool. */

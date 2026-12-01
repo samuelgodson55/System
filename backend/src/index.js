@@ -64,6 +64,17 @@ app.use((_req, res, next) => {
 // which is harmless for the same-origin deployments (the browser never makes a cross-origin call there).
 const corsOrigins = (process.env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)
 app.use(cors({ origin: corsOrigins.length ? corsOrigins : true, exposedHeaders: ['Content-Disposition'] }))
+// gzip API JSON (the item list is large and compresses ~10x). Streamed downloads are left alone:
+// exports are already compact/streamed and backups are binary-ish SQL dumps.
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.originalUrl.startsWith('/api/exports') || req.originalUrl.startsWith('/api/backups')) return false
+      return compression.filter(req, res)
+    },
+  })
+)
 app.use(express.json({ limit: '2mb' }))
 
 app.get('/api/health', async (_req, res) => {
@@ -112,8 +123,6 @@ if (['1', 'true'].includes(String(process.env.SERVE_FRONTEND || '').toLowerCase(
     console.error(`FATAL: SERVE_FRONTEND is on but ${indexFile} does not exist (was the frontend built?)`)
     process.exit(1)
   }
-  // Compression is applied to static files only (API responses, incl. streamed exports, are untouched).
-  app.use(compression())
   app.use(
     express.static(FRONTEND_DIR, {
       index: false,

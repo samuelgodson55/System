@@ -197,11 +197,10 @@ router.get('/', async (req, res) => {
     const lim = intParam(req.query.limit, { fallback: 50, min: 1, max: 1000 })
     const pageNum = intParam(req.query.page, { fallback: 1, min: 1, max: 1e6 })
     const offset = (pageNum - 1) * lim
-    const countRes = await query(`SELECT COUNT(*) FROM items i ${where}`, params)
-    const { rows } = await query(
-      `${ITEM_SELECT} ${where} ORDER BY i.name ASC, i.id ASC LIMIT $${i} OFFSET $${i + 1}`,
-      [...params, lim, offset]
-    )
+    const [countRes, { rows }] = await Promise.all([
+      query(`SELECT COUNT(*) FROM items i ${where}`, params),
+      query(`${ITEM_SELECT} ${where} ORDER BY i.name ASC, i.id ASC LIMIT $${i} OFFSET $${i + 1}`, [...params, lim, offset]),
+    ])
     res.json({
       items: await mapItems(rows),
       total: Number(countRes.rows[0].count),

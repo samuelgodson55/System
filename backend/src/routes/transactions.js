@@ -41,7 +41,8 @@ router.get('/', async (req, res) => {
     if (eventId) { conditions.push(`t.event_id = $${i++}`); params.push(eventId) }
     if (type) { conditions.push(`t.type = $${i++}`); params.push(type) }
     if (from) { conditions.push(`t.created_at >= $${i++}`); params.push(from) }
-    if (to) { conditions.push(`t.created_at <= $${i++}`); params.push(to + ' 23:59:59') }
+    // "to" is a whole calendar day: everything before the start of the NEXT day (the old "<= 23:59:59" dropped the last second)
+    if (to) { conditions.push(`t.created_at < ($${i++}::date + 1)`); params.push(to) }
     if (topLevel) conditions.push('t.parent_txn_id IS NULL')
     // Optional free-text filter (item name / SKU / piece / vendor / recipient / notes / who recorded it).
     // `%`, `_` and `\` are escaped so they match literally.
@@ -59,16 +60,19 @@ router.get('/', async (req, res) => {
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     const lim = intParam(req.query.limit, { fallback: 100, min: 1, max: 2000 })
     const off = intParam(req.query.offset, { fallback: 0, min: 0, max: 1e9 })
-    const { rows } = await query(
-      `SELECT t.*, kc.name AS component_name
-       FROM transactions t LEFT JOIN kit_components kc ON kc.id = t.component_id
-       ${where} ORDER BY t.created_at DESC, t.id DESC LIMIT $${i} OFFSET $${i + 1}`,
-      [...params, lim, off]
-    )
+    const wantTotal = withTotal && withTotal !== '0' && withTotal !== 'false'
+    const [{ rows }, countRes] = await Promise.all([
+      query(
+        `SELECT t.*, kc.name AS component_name
+         FROM transactions t LEFT JOIN kit_components kc ON kc.id = t.component_id
+         ${where} ORDER BY t.created_at DESC, t.id DESC LIMIT $${i} OFFSET $${i + 1}`,
+        [...params, lim, off]
+      ),
+      wantTotal ? query(`SELECT COUNT(*) FROM transactions t ${where}`, params) : null,
+    ])
     // Default response stays a plain array so existing callers are unaffected.
     // With ?withTotal=1 the response is { transactions, total, limit, offset } for server-side paging.
-    if (withTotal && withTotal !== '0' && withTotal !== 'false') {
-      const countRes = await query(`SELECT COUNT(*) FROM transactions t ${where}`, params)
+    if (wantTotal) {
       return res.json({
         transactions: rows.map(mapTxn),
         total: Number(countRes.rows[0].count),
@@ -262,6 +266,7 @@ async function kitOutstanding(itemId, search, pageNum, limit) {
     ),
   ])
   const defs = new Map(defRes.rows.map((c) => [c.id, c]))
+  const defPosition = new Map(defRes.rows.map((c, idx) => [c.id, idx]))
   const map = new Map()
   const row = (recipient, department) => {
     const key = `${recipient}\u0000${department}`
@@ -280,7 +285,7 @@ async function kitOutstanding(itemId, search, pageNum, limit) {
         name: d.name,
         quantityPerKit: d.quantity_per_kit,
         outstanding: bal,
-        position: [...defs.keys()].indexOf(r.component_id),
+        position: defPosition.get(r.component_id),
       })
     }
   }

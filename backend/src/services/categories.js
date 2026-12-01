@@ -23,6 +23,15 @@ function checkName(name) {
 
 /** Add any category used by an item but missing from the list (also repairs a restored backup). */
 export async function syncCategoriesFromItems() {
+  // The list is almost always complete, so check with a plain read first: taking the write lock and
+  // opening a transaction on every dropdown load (this runs on GET) was pure overhead.
+  const { rows: missing } = await pool.query(
+    `SELECT 1 FROM items i
+     WHERE i.category IS NOT NULL AND btrim(i.category) <> ''
+       AND NOT EXISTS (SELECT 1 FROM categories c WHERE lower(c.name) = lower(btrim(i.category)))
+     LIMIT 1`
+  )
+  if (!missing.length) return
   const client = await pool.connect()
   try {
     await client.query('BEGIN')

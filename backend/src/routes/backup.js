@@ -12,6 +12,7 @@ import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { markRecipientsStale } from '../services/recipients.js'
 import { pool } from '../db/pool.js'
 import { applySchema } from '../db/schema.js'
+import { invalidateSiteCache } from '../middleware/site.js'
 
 const execFileAsync = promisify(execFile)
 const router = Router()
@@ -322,6 +323,8 @@ router.post('/:filename/restore', async (req, res) => {
 
     // the restored ledger may hold recipients the pick-list has not seen yet
     markRecipientsStale()
+    // the restored database may hold a different set of sites
+    invalidateSiteCache()
 
     res.json({
       message: `Database restored from ${filename}. The state before the restore was saved as ${safety.filename}.`,

@@ -18,6 +18,41 @@ import { isUuid } from './validate.js'
 
 const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
+// Every stock request used to cost two extra queries just to confirm the site (and, for admins without a
+// header, find the default one). Sites change rarely, so keep the answer for a few seconds. Anything that
+// changes sites calls invalidateSiteCache() so the change is visible at once; the short TTL covers the rest
+// (e.g. a database restore).
+const SITE_TTL_MS = 5000
+const siteCache = new Map() // id -> { site, exp }
+let defaultSiteCache = null // { id, exp }
+
+export function invalidateSiteCache() {
+  siteCache.clear()
+  defaultSiteCache = null
+}
+
+async function loadSite(id) {
+  const now = Date.now()
+  const hit = siteCache.get(id)
+  if (hit && hit.exp > now) return hit.site
+  const { rows } = await query('SELECT id, name, is_active FROM sites WHERE id = $1', [id])
+  const site = rows[0] || null
+  if (site) {
+    if (siteCache.size > 500) siteCache.clear()
+    siteCache.set(id, { site, exp: now + SITE_TTL_MS })
+  }
+  return site
+}
+
+async function loadDefaultSiteId() {
+  const now = Date.now()
+  if (defaultSiteCache && defaultSiteCache.exp > now) return defaultSiteCache.id
+  const { rows } = await query('SELECT id FROM sites ORDER BY is_active DESC, created_at, id LIMIT 1')
+  const id = rows[0]?.id
+  if (id) defaultSiteCache = { id, exp: now + SITE_TTL_MS }
+  return id
+}
+
 export async function requireSite(req, res, next) {
   try {
     let siteId
@@ -27,10 +62,7 @@ export async function requireSite(req, res, next) {
         if (!isUuid(header)) return res.status(400).json({ error: 'Invalid site', code: 'SITE_INVALID' })
         siteId = header
       } else {
-        const { rows } = await query(
-          'SELECT id FROM sites ORDER BY is_active DESC, created_at, id LIMIT 1'
-        )
-        siteId = rows[0]?.id
+        siteId = await loadDefaultSiteId()
       }
     } else {
       siteId = req.user?.siteId
@@ -41,10 +73,7 @@ export async function requireSite(req, res, next) {
         })
       }
     }
-    const { rows } = siteId
-      ? await query('SELECT id, name, is_active FROM sites WHERE id = $1', [siteId])
-      : { rows: [] }
-    const site = rows[0]
+    const site = siteId ? await loadSite(siteId) : null
     if (!site) return res.status(404).json({ error: 'Site not found', code: 'SITE_NOT_FOUND' })
     if (!site.is_active && !READ_ONLY_METHODS.has(req.method)) {
       return res.status(403).json({

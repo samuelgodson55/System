@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 /**
  * Bulk issue / bulk receive.
  *
@@ -171,28 +172,34 @@ async function bulkRun(client, p) {
     await applyStockDelta(client, id, delta.get(id), { clampAtZero: true })
   }
 
-  const out = []
-  for (const l of parsed) {
-    const { rows } = await client.query(
-      `INSERT INTO transactions
-       (item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor, recipient, department, notes, performed_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-      [
-        l.itemId, type, l.qty, l.unitId, l.unitQty, source, eventId, vendor,
-        recipient || null, department || null, notes || null, p.performedBy || 'Unknown',
-      ]
-    )
-    out.push({
-      transactionId: rows[0].id,
-      itemId: l.itemId,
-      itemName: l.item.name,
-      sku: l.item.sku,
-      quantity: l.qty,
-      unitId: l.unitId,
-      unitQuantity: l.unitQty,
-      baseAbbr: l.item.base_abbr || null,
-    })
-  }
+  // One multi-row INSERT instead of one round trip per line (a 50-line issue was 50 queries). Ids are made
+  // here so each returned row can be matched to its line without relying on RETURNING order.
+  const ids = parsed.map(() => randomUUID())
+  await client.query(
+    `INSERT INTO transactions
+       (id, item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor, recipient, department, notes, performed_by)
+     SELECT x.id, x.item_id, $1::text, x.quantity, x.unit_id, x.unit_quantity, $2::text, $3::uuid, $4::text, $5::text, $6::text, $7::text, $8::text
+     FROM unnest($9::uuid[], $10::uuid[], $11::numeric[], $12::uuid[], $13::numeric[])
+          AS x(id, item_id, quantity, unit_id, unit_quantity)`,
+    [
+      type, source, eventId, vendor, recipient || null, department || null, notes || null, p.performedBy || 'Unknown',
+      ids,
+      parsed.map((l) => l.itemId),
+      parsed.map((l) => l.qty),
+      parsed.map((l) => l.unitId || null),
+      parsed.map((l) => l.unitQty),
+    ]
+  )
+  const out = parsed.map((l, k) => ({
+    transactionId: ids[k],
+    itemId: l.itemId,
+    itemName: l.item.name,
+    sku: l.item.sku,
+    quantity: l.qty,
+    unitId: l.unitId,
+    unitQuantity: l.unitQty,
+    baseAbbr: l.item.base_abbr || null,
+  }))
   // final stock per item (after every line), so the screen can show the new balance
   for (const row of out) row.newStock = items.get(row.itemId).stock
 

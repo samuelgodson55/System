@@ -15,6 +15,7 @@ import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { uuidParam, isUuid, cleanLine } from '../middleware/validate.js'
 import { HttpError } from '../services/kits.js'
 import { auditLog } from '../services/accounts.js'
+import { invalidateSiteCache } from '../middleware/site.js'
 
 // Serialises everything that changes WHICH sites exist or are active (deactivate / delete). Without it two admins
 // deactivating two different sites at the same moment would each see the other still active and both succeed,
@@ -131,6 +132,7 @@ router.post('/', requireAdmin, async (req, res) => {
       if (copyFrom) await copyCatalogue(client, copyFrom, site.id)
       return site
     })
+    invalidateSiteCache()
     auditLog(req.user.username, copyFrom ? 'created a site (catalogue copied) named' : 'created a site named', created.name)
     const { rows } = await query(`${WITH_COUNTS} WHERE s.id = $1`, [created.id])
     res.status(201).json(mapSite(rows[0]))
@@ -196,6 +198,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
         ]
       )
     })
+    invalidateSiteCache()
     const { rows } = await query(`${WITH_COUNTS} WHERE s.id = $1`, [req.params.id])
     res.json(mapSite(rows[0]))
   } catch (e) {
@@ -221,6 +224,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       await client.query('DELETE FROM sites WHERE id = $1', [cur.id])
       auditLog(req.user.username, 'deleted the empty site', cur.name)
     })
+    invalidateSiteCache()
     res.status(204).end()
   } catch (e) {
     if (e?.code === '23503') return res.status(409).json({ error: 'This site is still in use and cannot be deleted.' })
