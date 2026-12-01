@@ -1,6 +1,6 @@
 import { Children, Fragment, isValidElement, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, Search } from 'lucide-react'
+import { Check, ChevronDown, Search, X } from 'lucide-react'
 import useAnchoredMenu from '../hooks/useAnchoredMenu'
 
 // Lists longer than this get a search box at the top.
@@ -74,6 +74,7 @@ export default function Select({
   const menu = useRef(null)
   const searchBox = useRef(null)
   const typed = useRef({ s: '', t: 0 })
+  const followActive = useRef(false) // only keyboard moves / opening scroll the list to the highlighted row
   const listId = useId()
   const style = useAnchoredMenu(btn, open, { maxHeight: menuMaxHeight, minWidth: 200 })
 
@@ -97,6 +98,7 @@ export default function Select({
     setQuery('')
     const idx = options.findIndex((o) => o.value === current && !o.disabled)
     setActive(idx)
+    followActive.current = true
     setOpen(true)
   }
 
@@ -106,11 +108,14 @@ export default function Select({
     if (o.value !== current) onChange?.({ target: { value: o.value, name }, currentTarget: { value: o.value, name } })
   }
 
-  // keep the highlighted row in view / start with the selected one
+  // Keep the highlighted row in view after a keyboard move, and start on the selected row.
+  // Never after mouse hover or the person's own scrolling – that used to yank the list back.
+  const menuMounted = !!style
   useEffect(() => {
-    if (!open || !menu.current) return
+    if (!open || !menuMounted || !followActive.current || !menu.current) return
+    followActive.current = false
     menu.current.querySelector(`[data-idx="${active}"]`)?.scrollIntoView({ block: 'nearest' })
-  }, [open, active, style])
+  }, [open, active, menuMounted])
 
   useEffect(() => {
     if (open && searchable) searchBox.current?.focus()
@@ -119,6 +124,7 @@ export default function Select({
   // reset the highlight when the filter changes
   useEffect(() => {
     if (!open) return
+    menu.current?.querySelector('ul')?.scrollTo?.({ top: 0 })
     setActive(visible.findIndex((o) => !o.disabled))
   }, [query]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -140,6 +146,7 @@ export default function Select({
       i = (i + dir + visible.length) % visible.length
       if (!visible[i].disabled) break
     }
+    followActive.current = true
     setActive(i)
   }
 
@@ -160,15 +167,16 @@ export default function Select({
     }
     if (e.key === 'ArrowDown') { e.preventDefault(); step(1) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); step(-1) }
-    else if (e.key === 'Home') { e.preventDefault(); setActive(visible.findIndex((o) => !o.disabled)) }
-    else if (e.key === 'End') { e.preventDefault(); setActive(visible.map((o) => o.disabled).lastIndexOf(false)) }
+    else if (e.key === 'Home') { e.preventDefault(); followActive.current = true; setActive(visible.findIndex((o) => !o.disabled)) }
+    else if (e.key === 'End') { e.preventDefault(); followActive.current = true; setActive(visible.map((o) => o.disabled).lastIndexOf(false)) }
     else if (e.key === 'Enter' || (e.key === ' ' && !searchable)) {
       e.preventDefault() // picking must not submit the surrounding form
       choose(visible[active])
     } else if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation() // don't also close a modal behind it
-      close()
+      if (query) setQuery('') // first Esc clears the search, the next one closes
+      else close()
     } else if (e.key === 'Tab') close(false)
   }
 
@@ -213,6 +221,7 @@ export default function Select({
           <div
             ref={menu}
             style={style}
+            data-anchored-menu=""
             className="z-[70] flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg"
           >
             {searchable && (
@@ -220,7 +229,7 @@ export default function Select({
                 <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   ref={searchBox}
-                  className="input py-1.5 pl-8"
+                  className="input py-1.5 pl-8 pr-8"
                   placeholder="Search…"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -228,9 +237,24 @@ export default function Select({
                   aria-label="Search the list"
                   autoComplete="off"
                 />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    title="Clear search"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuery('')
+                      searchBox.current?.focus()
+                    }}
+                    className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             )}
-            <ul id={listId} role="listbox" className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1">
+            <ul id={listId} role="listbox" className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1 [-webkit-overflow-scrolling:touch]">
               {visible.length === 0 && <li className="px-3 py-3 text-sm text-slate-400">No matches</li>}
               {visible.map((o, i) => (
                 <li
@@ -241,7 +265,11 @@ export default function Select({
                   aria-disabled={o.disabled || undefined}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => choose(o)}
-                  onMouseEnter={() => !o.disabled && setActive(i)}
+                  onMouseEnter={() => {
+                    if (o.disabled) return
+                    followActive.current = false
+                    setActive(i)
+                  }}
                   className={`flex items-center justify-between gap-3 px-3 py-2 text-sm ${
                     o.disabled ? 'cursor-not-allowed text-slate-300' : 'cursor-pointer'
                   } ${i === active && !o.disabled ? 'bg-slate-100' : ''} ${o.value === current ? 'font-medium text-primary-700' : ''}`}

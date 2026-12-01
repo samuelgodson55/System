@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../utils/api'
 import { setBrandingSnapshot, DEFAULT_APP_NAME } from '../utils/branding'
 
@@ -28,23 +28,22 @@ export function BrandingProvider({ children }) {
     refresh()
   }, [refresh])
 
-  const save = async (data) => {
-    const saved = await api.updateBranding(data)
-    apply(saved)
-    return saved
-  }
+  const save = useCallback(
+    async (data) => {
+      const saved = await api.updateBranding(data)
+      apply(saved)
+      return saved
+    },
+    [apply]
+  )
+
+  const value = useMemo(
+    () => ({ ...branding, displayName: branding.companyName || 'Inventory', save, refresh }),
+    [branding, save, refresh]
+  )
 
   return (
-    <BrandingContext.Provider
-      value={{
-        ...branding,
-        displayName: branding.companyName || 'Inventory',
-        save,
-        refresh,
-      }}
-    >
-      {children}
-    </BrandingContext.Provider>
+    <BrandingContext.Provider value={value}>{children}</BrandingContext.Provider>
   )
 }
 

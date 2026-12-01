@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, Fragment } from 'react'
+import { useState, useMemo, useEffect, useDeferredValue, Fragment } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Plus, Download, FileText, Package, Pencil, Trash2, ChevronRight, ChevronDown,
@@ -213,7 +213,9 @@ export default function InventoryList() {
   // Name is always shown; keep table order stable regardless of tick order
   const shownColumns = COLUMNS.filter((c) => c.locked || visibleCols.includes(c.key))
 
-  const q = search.trim().toLowerCase()
+  // typing stays instant; the (large) list re-filters at low priority
+  const deferredSearch = useDeferredValue(search)
+  const q = deferredSearch.trim().toLowerCase()
   // Every word typed must match (so "precision 80" finds "Precision Screwdriver Set (80-in-1)")
   const tokens = useMemo(() => q.split(/\s+/).filter(Boolean), [q])
   const hasAll = (text) => {

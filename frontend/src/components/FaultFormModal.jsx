@@ -6,6 +6,7 @@ import { useInventory } from '../context/InventoryContext'
 import { hasComponents } from '../utils/kits'
 import { refreshFaultSummary } from '../utils/faults'
 import Select from './Select'
+import SearchBar from './SearchBar'
 
 const empty = {
   itemId: '', componentId: '', description: '', usability: 'usable', workaround: '', quantityAffected: '1', foundWith: '',
@@ -97,7 +98,7 @@ export default function FaultFormModal({ open, onClose, item = null, fault = nul
             </div>
           ) : (
             <div className="relative">
-              <input className="input" autoFocus placeholder="Search item name or SKU…" value={q} onChange={(e) => setQ(e.target.value)} />
+              <SearchBar autoFocus placeholder="Search item name or SKU…" value={q} onChange={setQ} />
               {matches.length > 0 && (
                 <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
                   {matches.map((i) => (

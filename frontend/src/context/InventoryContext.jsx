@@ -24,6 +24,9 @@ async function fetchAllItems() {
 
 export function InventoryProvider({ children }) {
   const { user } = useAuth()
+  // the account id, not the user object: the background /auth/me re-read replaces the object with an equal one,
+  // which used to trigger a second full load of items, units, events and categories on every page load
+  const userId = user?.id || ''
   const { ready: siteReady, siteKey } = useSite()
   const [items, setItems] = useState([])
   const [units, setUnits] = useState([])
@@ -36,7 +39,7 @@ export function InventoryProvider({ children }) {
   const loadId = useRef(0)
 
   const refresh = useCallback(async () => {
-    if (!user) {
+    if (!userId) {
       setItems([])
       setUnits([])
       setEvents([])
@@ -74,7 +77,7 @@ export function InventoryProvider({ children }) {
       if (mine === loadId.current) setLoading(false)
     }
     // siteKey: switching site reloads everything for the new site
-  }, [user, siteReady, siteKey])
+  }, [userId, siteReady, siteKey])
 
   // Switching site: drop the previous site's stock and events straight away rather than showing them while loading
   useEffect(() => {
@@ -224,19 +227,17 @@ export function InventoryProvider({ children }) {
     setItems(await fetchAllItems())
   }, [])
 
-  const getUnit = useCallback(
-    (unitId) => units.find((u) => u.id === unitId),
-    [units]
-  )
+  const unitsById = useMemo(() => new Map(units.map((u) => [u.id, u])), [units])
+  const getUnit = useCallback((unitId) => unitsById.get(unitId), [unitsById])
 
   // Base units in ONE `unitId` for this item (items can override a unit's default factor)
   const unitFactor = useCallback(
     (unitId, item) => {
       if (item?.unitFactors && item.unitFactors[unitId] != null) return item.unitFactors[unitId]
-      const unit = units.find((u) => u.id === unitId)
+      const unit = unitsById.get(unitId)
       return unit ? unit.conversionFactor : 1
     },
-    [units]
+    [unitsById]
   )
 
   const convertToBase = useCallback(
@@ -249,45 +250,76 @@ export function InventoryProvider({ children }) {
     [unitFactor]
   )
 
-  return (
-    <InventoryContext.Provider
-      value={{
-        items,
-        units,
-        events,
-        categories,
-        categoryRecords,
-        refreshCategories,
-        loading,
-        error,
-        refresh,
-        addUnit,
-        updateUnit,
-        deleteUnit,
-        addEvent,
-        updateEvent,
-        deleteEvent,
-        addItem,
-        updateItem,
-        deleteItem,
-        addTransaction,
-        issueKit,
-        returnKit,
-        returnBatch,
-        receiveKitPieces,
-        repackKit,
-        deleteTransaction,
-        refreshItem,
-        reloadItems,
-        unitFactor,
-        getUnit,
-        convertToBase,
-        convertFromBase,
-      }}
-    >
-      {children}
-    </InventoryContext.Provider>
+  const value = useMemo(
+    () => ({
+      items,
+      units,
+      events,
+      categories,
+      categoryRecords,
+      refreshCategories,
+      loading,
+      error,
+      refresh,
+      addUnit,
+      updateUnit,
+      deleteUnit,
+      addEvent,
+      updateEvent,
+      deleteEvent,
+      addItem,
+      updateItem,
+      deleteItem,
+      addTransaction,
+      issueKit,
+      returnKit,
+      returnBatch,
+      receiveKitPieces,
+      repackKit,
+      deleteTransaction,
+      refreshItem,
+      reloadItems,
+      unitFactor,
+      getUnit,
+      convertToBase,
+      convertFromBase,
+    }),
+    [
+      items,
+      units,
+      events,
+      categories,
+      categoryRecords,
+      refreshCategories,
+      loading,
+      error,
+      refresh,
+      addUnit,
+      updateUnit,
+      deleteUnit,
+      addEvent,
+      updateEvent,
+      deleteEvent,
+      addItem,
+      updateItem,
+      deleteItem,
+      addTransaction,
+      issueKit,
+      returnKit,
+      returnBatch,
+      receiveKitPieces,
+      repackKit,
+      deleteTransaction,
+      refreshItem,
+      reloadItems,
+      unitFactor,
+      getUnit,
+      convertToBase,
+      convertFromBase,
+    ]
   )
+
+  return <InventoryContext.Provider value={value}>{children}</InventoryContext.Provider>
 }
 
 export function useInventory() {

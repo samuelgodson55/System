@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard,
@@ -253,7 +254,9 @@ export default function Layout() {
           {/* keyed on the site: switching site remounts the page, so every screen reloads for the new site.
               Nothing is rendered until the site is known, so no screen ever loads against a stale site. */}
           {siteReady ? (
-            <Outlet key={siteKey} />
+            <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center"><div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent" /></div>}>
+              <Outlet key={siteKey} />
+            </Suspense>
           ) : (
             <div className="flex h-40 items-center justify-center" role="status" aria-label="Loading">
               <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent" />

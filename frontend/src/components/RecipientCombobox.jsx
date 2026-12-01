@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, Pencil, Plus, UserCheck } from 'lucide-react'
+import { ChevronDown, Pencil, Plus, UserCheck, X } from 'lucide-react'
 import useAnchoredMenu from '../hooks/useAnchoredMenu'
 
 const MAX_SHOWN = 50
@@ -103,7 +103,7 @@ export default function RecipientCombobox({
     <div ref={wrap} className="relative">
       <div ref={field} className="relative">
         <input
-          className="input pr-9"
+          className="input pr-16"
           role="combobox"
           aria-expanded={open}
           aria-controls={listId}
@@ -121,6 +121,23 @@ export default function RecipientCombobox({
           onBlur={handleBlur}
           onKeyDown={onKeyDown}
         />
+        {text && (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="absolute inset-y-0 right-8 flex items-center px-1.5 text-slate-400 hover:text-slate-600"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onChange('')
+              field.current?.querySelector('input')?.focus()
+              setOpen(true)
+            }}
+            aria-label="Clear"
+            title="Clear"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
         <button
           type="button"
           tabIndex={-1}
@@ -139,6 +156,7 @@ export default function RecipientCombobox({
           id={listId}
           role="listbox"
           style={menuStyle}
+          data-anchored-menu=""
           className="z-[70] overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
         >
           {rows.length === 0 && (

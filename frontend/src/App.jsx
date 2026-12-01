@@ -1,25 +1,28 @@
+import { lazy } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
-import InventoryList from './pages/InventoryList'
-import ItemDetail from './pages/ItemDetail'
-import ReceiveStock from './pages/ReceiveStock'
-import IssueStock from './pages/IssueStock'
-import DailyIssues from './pages/DailyIssues'
-import ReturnStock from './pages/ReturnStock'
-import UnitsPage from './pages/UnitsPage'
-import EventsPage from './pages/EventsPage'
-import EventDetail from './pages/EventDetail'
-import BackupPage from './pages/BackupPage'
-import ProfilePage from './pages/ProfilePage'
-import SettingsPage from './pages/SettingsPage'
-import ExportsPage from './pages/ExportsPage'
-import FaultsPage from './pages/FaultsPage'
-import ActivityPage from './pages/ActivityPage'
-import UsersPage from './pages/UsersPage'
-import SitesPage from './pages/SitesPage'
+
+// Pages load on demand, so the first screen downloads far less code
+const InventoryList = lazy(() => import('./pages/InventoryList'))
+const ItemDetail = lazy(() => import('./pages/ItemDetail'))
+const ReceiveStock = lazy(() => import('./pages/ReceiveStock'))
+const IssueStock = lazy(() => import('./pages/IssueStock'))
+const DailyIssues = lazy(() => import('./pages/DailyIssues'))
+const ReturnStock = lazy(() => import('./pages/ReturnStock'))
+const UnitsPage = lazy(() => import('./pages/UnitsPage'))
+const EventsPage = lazy(() => import('./pages/EventsPage'))
+const EventDetail = lazy(() => import('./pages/EventDetail'))
+const BackupPage = lazy(() => import('./pages/BackupPage'))
+const ProfilePage = lazy(() => import('./pages/ProfilePage'))
+const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const ExportsPage = lazy(() => import('./pages/ExportsPage'))
+const FaultsPage = lazy(() => import('./pages/FaultsPage'))
+const ActivityPage = lazy(() => import('./pages/ActivityPage'))
+const UsersPage = lazy(() => import('./pages/UsersPage'))
+const SitesPage = lazy(() => import('./pages/SitesPage'))
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()

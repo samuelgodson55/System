@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { RotateCcw, Minus, Plus } from 'lucide-react'
 import { useInventory } from '../../context/InventoryContext'
 import { useAuth } from '../../context/AuthContext'
+import SearchBar from '../SearchBar'
 
 /**
  * Return form for a kit: how many complete sets come back, plus a checklist of every
@@ -201,12 +202,7 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
           <span className="text-xs text-slate-500">{totalBack} pieces back</span>
         </div>
         {balance.components.length > 8 && (
-          <input
-            className="input py-1.5"
-            placeholder="Filter pieces…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
+          <SearchBar placeholder="Filter pieces…" value={filter} onChange={setFilter} />
         )}
         <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
           {shown.map((c) => {

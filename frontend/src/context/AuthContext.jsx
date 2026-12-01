@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../utils/api'
 
 const AuthContext = createContext(null)
@@ -38,7 +38,7 @@ export function AuthProvider({ children }) {
     setLoading(false)
   }, [])
 
-  const login = async (username, password) => {
+  const login = useCallback(async (username, password) => {
     try {
       const data = await api.login(username, password)
       localStorage.setItem('inventory_token', data.token)
@@ -48,17 +48,17 @@ export function AuthProvider({ children }) {
     } catch (e) {
       return { success: false, error: e.message || 'Login failed' }
     }
-  }
+  }, [])
 
   // Used after a profile edit: the server returns a fresh token and user
-  const updateSession = (token, nextUser) => {
+  const updateSession = useCallback((token, nextUser) => {
     if (token) localStorage.setItem('inventory_token', token)
     localStorage.setItem('inventory_user', JSON.stringify(nextUser))
     setUser(nextUser)
-  }
+  }, [])
 
   // Re-read the account (e.g. after making recovery codes, so the reminder banner updates)
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     try {
       const data = await api.me()
       localStorage.setItem('inventory_user', JSON.stringify(data.user))
@@ -66,19 +66,20 @@ export function AuthProvider({ children }) {
     } catch {
       /* the next page load will pick it up */
     }
-  }
+  }, [])
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setUser(null)
     localStorage.removeItem('inventory_token')
     localStorage.removeItem('inventory_user')
-  }
+  }, [])
 
-  return (
-    <AuthContext.Provider value={{ user, login, logout, loading, updateSession, refreshUser }}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({ user, login, logout, loading, updateSession, refreshUser }),
+    [user, login, logout, loading, updateSession, refreshUser]
   )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {
