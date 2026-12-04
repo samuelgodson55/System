@@ -331,3 +331,15 @@ list on top of it makes mistakes fixable:
   asked to **merge** the two. Changing only the department does not alter past records.
 - The ledger keeps the name as text on every line, so Return Stock, outstanding balances, daily issues and exports work as before.
 - The list is built from the existing ledger the first time it is opened, so no recipient has to be re-entered.
+
+## Keyboard shortcuts
+
+| Keys | Where | Does |
+| --- | --- | --- |
+| `/` or `Ctrl+K` (`⌘K`) | anywhere | Global search: jump to any item, event or screen |
+| `Enter` | in a form field | next field; in the last field, save |
+| `Ctrl+Enter` (`⌘+Enter`) | in a form | save from anywhere (also from Notes) |
+| `Enter` | item search on Receive / Issue / Return | choose the top match |
+| `Esc` | search / dialogs | clear, then close |
+
+See `CHANGELOG-global-search-keyboard-flow.md`.
