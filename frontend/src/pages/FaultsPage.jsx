@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useUrlParams, toPage, oneOf } from '../hooks/useUrlParams'
 import { AlertTriangle, Ban, CheckCircle2, Plus, ShieldCheck } from 'lucide-react'
 import { api } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
@@ -10,16 +11,24 @@ import ServerExportButtons from '../components/ServerExportButtons'
 import FaultCard from '../components/FaultCard'
 import FaultFormModal from '../components/FaultFormModal'
 import FaultResolveModal from '../components/FaultResolveModal'
+import { useConfirm } from '../components/ConfirmProvider'
 
 const PAGE = 20
 
 export default function FaultsPage() {
+  const confirm = useConfirm()
   const { user } = useAuth()
-  const [status, setStatus] = useState('open') // open | resolved | all
-  const [usability, setUsability] = useState('') // '' | usable | unusable
-  const [search, setSearch] = useState('')
-  const [debounced, setDebounced] = useState('')
-  const [page, setPage] = useState(1)
+  // filters live in the address bar (shareable / Back-button friendly)
+  const [urlState, setUrl] = useUrlParams({ status: 'open', usability: '', q: '', page: '1' })
+  const status = oneOf(urlState.status, ['open', 'resolved', 'all'], 'open')
+  const usability = oneOf(urlState.usability, ['usable', 'unusable'], '')
+  const search = urlState.q
+  const page = toPage(urlState.page)
+  const setStatus = (v) => setUrl({ status: v, page: 1 })
+  const setUsability = (v) => setUrl({ usability: v, page: 1 })
+  const setSearch = (v) => setUrl({ q: v, page: 1 }, { replace: true })
+  const setPage = (n) => setUrl({ page: n })
+  const [debounced, setDebounced] = useState(urlState.q.trim())
   const [data, setData] = useState({ faults: [], total: 0, summary: { open: 0, usable: 0, unusable: 0, resolved: 0 } })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -27,7 +36,7 @@ export default function FaultsPage() {
   const [resolving, setResolving] = useState(null)
 
   useEffect(() => {
-    const t = setTimeout(() => { setDebounced(search.trim()); setPage(1) }, 300)
+    const t = setTimeout(() => setDebounced(search.trim()), 300)
     return () => clearTimeout(t)
   }, [search])
 
@@ -48,10 +57,10 @@ export default function FaultsPage() {
 
   const s = data.summary
   const cards = [
-    { label: 'Open faults', value: s.open, icon: AlertTriangle, color: 'bg-amber-500', on: () => { setStatus('open'); setUsability(''); setPage(1) } },
-    { label: 'Usable with fault', value: s.usable, icon: CheckCircle2, color: 'bg-yellow-500', on: () => { setStatus('open'); setUsability('usable'); setPage(1) } },
-    { label: 'Out of service', value: s.unusable, icon: Ban, color: 'bg-red-500', on: () => { setStatus('open'); setUsability('unusable'); setPage(1) } },
-    { label: 'Resolved', value: s.resolved, icon: ShieldCheck, color: 'bg-emerald-500', on: () => { setStatus('resolved'); setUsability(''); setPage(1) } },
+    { label: 'Open faults', value: s.open, icon: AlertTriangle, color: 'bg-amber-500', on: () => setUrl({ status: 'open', usability: '', page: 1 }) },
+    { label: 'Usable with fault', value: s.usable, icon: CheckCircle2, color: 'bg-yellow-500', on: () => setUrl({ status: 'open', usability: 'usable', page: 1 }) },
+    { label: 'Out of service', value: s.unusable, icon: Ban, color: 'bg-red-500', on: () => setUrl({ status: 'open', usability: 'unusable', page: 1 }) },
+    { label: 'Resolved', value: s.resolved, icon: ShieldCheck, color: 'bg-emerald-500', on: () => setUrl({ status: 'resolved', usability: '', page: 1 }) },
   ]
   const totalPages = Math.max(1, Math.ceil(data.total / PAGE))
 
@@ -88,13 +97,13 @@ export default function FaultsPage() {
         <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4">
           <div className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-sm">
             {[['open', 'Open'], ['resolved', 'Resolved'], ['all', 'All']].map(([v, l]) => (
-              <button key={v} type="button" onClick={() => { setStatus(v); setPage(1) }}
+              <button key={v} type="button" onClick={() => setStatus(v)}
                 className={`px-3 py-1.5 font-medium ${status === v ? 'bg-primary-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
                 {l}
               </button>
             ))}
           </div>
-          <select className="input w-auto" aria-label="Usability" value={usability} onChange={(e) => { setUsability(e.target.value); setPage(1) }}>
+          <select className="input w-auto" aria-label="Usability" value={usability} onChange={(e) => setUsability(e.target.value)}>
             <option value="">Usable &amp; out of service</option>
             <option value="usable">Usable with fault</option>
             <option value="unusable">Out of service</option>
@@ -121,7 +130,7 @@ export default function FaultsPage() {
                 onEdit={(x) => setForm({ open: true, fault: x })}
                 onResolve={setResolving}
                 onReopen={(x) => act(() => api.reopenFault(x.id))}
-                onDelete={(x) => window.confirm('Delete this fault record permanently?') && act(() => api.deleteFault(x.id))} />
+                onDelete={async (x) => { if (await confirm({ title: 'Delete this fault record?', message: 'It is removed permanently and cannot be restored.', confirmLabel: 'Delete', tone: 'danger' })) act(() => api.deleteFault(x.id)) }} />
             ))
           )}
           <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />

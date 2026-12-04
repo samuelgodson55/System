@@ -1,5 +1,7 @@
-import { useState } from 'react'
-import { ArrowDownToLine, CheckCircle, History, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { toast } from '../utils/toast'
+import { enterFlow } from '../hooks/useEnterFlow'
+import { ArrowDownToLine, History, AlertCircle } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import SearchBar from '../components/SearchBar'
@@ -8,6 +10,11 @@ import { defaultUnitId, baseAbbr, fmtQty, factorFor } from '../utils/units'
 import { hasComponents } from '../utils/kits'
 import ReceiptHistory from '../components/ReceiptHistory'
 import BulkStockForm from '../components/bulk/BulkStockForm'
+import Field from '../components/Field'
+import { useFormErrors } from '../hooks/useFormErrors'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
+import { useUndoToast } from '../hooks/useUndoToast'
+import { lineLabel } from '../utils/format'
 
 const TABS = [
   { id: 'receive', label: 'Receive stock' },
@@ -27,13 +34,19 @@ export default function ReceiveStock() {
     vendor: '',
     notes: '',
   })
-  const [success, setSuccess] = useState(null)
   const [mode, setMode] = useState('whole') // kits: 'whole' sets | 'pieces' (replacements)
   const [pieceQty, setPieceQty] = useState({})
   const [pieceFilter, setPieceFilter] = useState('')
   const [tab, setTab] = useState('receive')
   const [historyItem, setHistoryItem] = useState(null) // item the history tab is filtered to
   const [historyKey, setHistoryKey] = useState(0) // bumped after each save so the history reloads
+  // after a save (or "Change") the search box takes focus, so the next item can be typed straight away
+  const [focusSearch, setFocusSearch] = useState(false)
+  const { errors, formRef, fail, clear } = useFormErrors()
+  const notify = useUndoToast()
+  const [formError, setFormError] = useState('') // a refusal from the server
+  const selectedRef = useRef(null) // what is selected NOW (a background save may fail after the person moved on)
+  selectedRef.current = selectedItem
 
   const filtered = items.filter(
     (i) =>
@@ -58,7 +71,38 @@ export default function ReceiveStock() {
     setMode('whole')
     setPieceQty({})
     setPieceFilter('')
-    setSuccess(null)
+    setFormError('')
+    clear()
+  }
+
+  // Is there anything typed that would be lost by leaving? (a picked item alone is not worth a warning)
+  const dirty =
+    !!selectedItem &&
+    (form.unitQuantity !== '' ||
+      form.vendor.trim() !== '' ||
+      form.notes.trim() !== '' ||
+      Object.values(pieceQty).some((v) => Number(v) > 0))
+  useUnsavedChanges(dirty)
+
+  const piecesChosen = isKit && mode === 'pieces' ? selectedItem.components.filter((c) => Number(pieceQty[c.id]) > 0) : []
+  const pieceProblem = (c) => {
+    const v = pieceQty[c.id]
+    if (v === undefined || v === '') return ''
+    const n = Number(v)
+    return !Number.isInteger(n) || n < 0 ? 'Use a whole number' : ''
+  }
+
+  const validate = () => {
+    const p = {}
+    if (isKit && mode === 'pieces') {
+      if (!piecesChosen.length) p.pieces = 'Enter a quantity for at least one piece'
+      for (const c of selectedItem.components) {
+        const bad = pieceProblem(c)
+        if (bad) p[`piece:${c.id}`] = bad
+      }
+    } else if (form.unitQuantity === '') p.qty = 'Enter how many were received'
+    else if (!(Number(form.unitQuantity) > 0)) p.qty = 'Quantity must be greater than 0'
+    return p
   }
 
   // A second click while the first request is in flight used to book the stock twice
@@ -66,7 +110,11 @@ export default function ReceiveStock() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    setFormError('')
     if (!selectedItem || submitting) return
+    const problems = validate()
+    if (Object.keys(problems).length) return fail(problems)
+    clear()
     setSubmitting(true)
     try {
       await submitReceive()
@@ -76,12 +124,8 @@ export default function ReceiveStock() {
   }
 
   const submitReceive = async () => {
-
     if (isKit && mode === 'pieces') {
-      const lines = selectedItem.components
-        .map((c) => ({ componentId: c.id, quantity: Number(pieceQty[c.id]) || 0 }))
-        .filter((l) => l.quantity > 0)
-      if (!lines.length) return alert('Enter a quantity for at least one piece')
+      const lines = piecesChosen.map((c) => ({ componentId: c.id, quantity: Number(pieceQty[c.id]) }))
       try {
         await receiveKitPieces({
           itemId: selectedItem.id,
@@ -91,50 +135,71 @@ export default function ReceiveStock() {
           notes: form.notes,
         })
       } catch (err) {
-        alert(err.message || 'Failed to save')
+        setFormError(err.message || 'Failed to save')
         return
       }
       setHistoryKey((k) => k + 1)
-      setSuccess({
-        item: selectedItem.name,
-        text: `${lines.reduce((n, l) => n + l.quantity, 0)} loose piece(s)`,
-      })
+      toast.success(
+        <>
+          Received <strong>{lines.reduce((n, l) => n + l.quantity, 0)} loose piece(s)</strong> of <strong>{selectedItem.name}</strong>
+        </>
+      )
       setForm({ unitId: '', unitQuantity: '', source: 'vendor', vendor: '', notes: '' })
+      setPieceQty({})
       setSelectedItem(null)
       setSearch('')
+      setFocusSearch(true)
       return
     }
-    if (!form.unitQuantity) return
 
     const qty = Number(form.unitQuantity)
     const baseQty = convertToBase(qty, form.unitId, selectedItem)
 
-    try {
-      await addTransaction({
-        itemId: selectedItem.id,
-        type: 'receive',
-        quantity: baseQty,
-        unitId: form.unitId,
-        unitQuantity: qty,
-        source: form.source,
-        vendor: form.source === 'vendor' ? form.vendor : undefined,
-        notes: form.notes,
-        performedBy: user?.name || 'Unknown',
-      })
-    } catch (err) {
-      alert(err.message || 'Failed to save')
-      return
-    }
-
-    setHistoryKey((k) => k + 1)
-    setSuccess({
-      item: selectedItem.name,
-      qty,
-      unit: units.find((u) => u.id === form.unitId)?.abbreviation,
-    })
+    // Instant: the form clears and the stock figure updates now; the save runs in the background.
+    // When the server confirms, a notice with "Undo" appears. If it refuses, the entry is put back (unless the
+    // person already started another one) and the reason is shown.
+    const sent = { item: selectedItem, form, search }
+    const unitAbbr = units.find((u) => u.id === form.unitId)?.abbreviation
+    const label = lineLabel(qty, unitAbbr, selectedItem.name)
     setForm({ unitId: '', unitQuantity: '', source: 'vendor', vendor: '', notes: '' })
     setSelectedItem(null)
     setSearch('')
+    setFocusSearch(true)
+
+    addTransaction({
+      itemId: sent.item.id,
+      type: 'receive',
+      quantity: baseQty,
+      unitId: sent.form.unitId,
+      unitQuantity: qty,
+      source: sent.form.source,
+      vendor: sent.form.source === 'vendor' ? sent.form.vendor : undefined,
+      notes: sent.form.notes,
+      performedBy: user?.name || 'Unknown',
+    })
+      .then((saved) => {
+        setHistoryKey((k) => k + 1)
+        notify({
+          message: (
+            <>
+              Received <strong>{label}</strong>
+              {sent.form.source === 'vendor' && sent.form.vendor ? <> from {sent.form.vendor}</> : sent.form.source === 'head_office' ? ' from head office' : ''}
+            </>
+          ),
+          ids: sent.item.itemType === 'kit' ? null : saved?.ids,
+          predictions: [{ itemId: sent.item.id, type: 'receive', quantity: baseQty }],
+          undoneMessage: `Undone – ${label} removed from stock again.`,
+          onUndone: () => setHistoryKey((k) => k + 1),
+        })
+      })
+      .catch((err) => {
+        if (!selectedRef.current) {
+          setForm(sent.form)
+          setSelectedItem(sent.item)
+          setSearch(sent.search)
+        }
+        toast.error(`Not received – ${sent.item.name}: ${err.message || 'the server refused it'}. Nothing was saved.`)
+      })
   }
 
   // "Receive again" on a history row: pick that item and pre-fill where it last came from
@@ -156,26 +221,6 @@ export default function ReceiveStock() {
           Restock from head office or vendor – one item or a whole delivery at once – and look back at what has already been received.
         </p>
       </div>
-
-      {success && tab !== 'bulk' && (
-        <div role="status" className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-800">
-          <CheckCircle className="mt-0.5 h-5 w-5 shrink-0" />
-          <p className="min-w-0 flex-1 text-sm">
-            Received <strong>{success.text || `${success.qty} ${success.unit}`}</strong> of{' '}
-            <strong>{success.item}</strong> successfully.{' '}
-            <button
-              type="button"
-              onClick={() => { setHistoryItem(null); setTab('history') }}
-              className="font-medium underline hover:no-underline"
-            >
-              View history
-            </button>
-          </p>
-          <button type="button" onClick={() => setSuccess(null)} aria-label="Dismiss" className="rounded p-1 text-emerald-600 hover:bg-emerald-100">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
 
       <div role="tablist" aria-label="Receive view" className="flex gap-1 border-b border-slate-200">
         {TABS.map((t) => (
@@ -214,6 +259,8 @@ export default function ReceiveStock() {
             value={search}
             onChange={setSearch}
             placeholder="Search by name or SKU…"
+            autoFocus={focusSearch}
+            onEnter={() => filtered[0] && handleSelect(filtered[0])}
           />
           <div className="mt-3 max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
             {filtered.slice(0, 12).map((item) => (
@@ -235,7 +282,13 @@ export default function ReceiveStock() {
           </div>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="card space-y-5 p-5">
+        <form ref={formRef} noValidate onSubmit={handleSubmit} onKeyDown={enterFlow} className="card space-y-5 p-5">
+          {formError && (
+            <div role="alert" className="flex items-start gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {formError}
+            </div>
+          )}
           <div className="flex items-center justify-between rounded-lg bg-slate-50 px-4 py-3">
             <div>
               <p className="font-medium">{selectedItem.name}</p>
@@ -253,7 +306,7 @@ export default function ReceiveStock() {
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedItem(null)}
+                onClick={() => { setSelectedItem(null); setFocusSearch(true) }}
                 className="text-sm text-primary-600 hover:underline"
               >
                 Change
@@ -273,7 +326,7 @@ export default function ReceiveStock() {
                     mode === value ? 'border-primary-500 bg-primary-50 text-primary-700' : 'border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  <input type="radio" name="kitReceiveMode" className="sr-only" checked={mode === value} onChange={() => setMode(value)} />
+                  <input type="radio" name="kitReceiveMode" className="sr-only" checked={mode === value} onChange={() => { setMode(value); clear() }} />
                   {label}
                 </label>
               ))}
@@ -287,58 +340,73 @@ export default function ReceiveStock() {
                 can be repacked into complete sets from the kit's page.
               </p>
               <SearchBar value={pieceFilter} onChange={setPieceFilter} placeholder="Filter pieces…" />
+              {errors.pieces && (
+                <p role="alert" className="flex items-center gap-1.5 text-xs text-red-600">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {errors.pieces}
+                </p>
+              )}
               <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
                 {selectedItem.components
                   .filter((c) => c.name.toLowerCase().includes(pieceFilter.trim().toLowerCase()))
-                  .map((c) => (
-                    <div key={c.id} className="flex items-center justify-between gap-3 px-4 py-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{c.name} <span className="font-normal text-slate-400">({selectedItem.name})</span></p>
-                        <p className="text-xs text-slate-400">{c.available} in store</p>
+                  .map((c) => {
+                    const problem = errors[`piece:${c.id}`] || pieceProblem(c)
+                    return (
+                      <div key={c.id} className="flex items-center justify-between gap-3 px-4 py-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{c.name} <span className="font-normal text-slate-400">({selectedItem.name})</span></p>
+                          <p className="text-xs text-slate-400">{c.available} in store</p>
+                          {problem && (
+                            <p id={`rpiece-${c.id}-msg`} role="alert" className="mt-0.5 flex items-center gap-1 text-xs text-red-600">
+                              <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" /> {problem}
+                            </p>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          inputMode="numeric"
+                          placeholder="0"
+                          className={`input w-20 py-1.5 text-right ${problem ? 'input-error' : ''}`}
+                          value={pieceQty[c.id] ?? ''}
+                          onChange={(e) => {
+                            setPieceQty({ ...pieceQty, [c.id]: e.target.value })
+                            clear('pieces', `piece:${c.id}`)
+                          }}
+                          aria-label={`Quantity of ${c.name}`}
+                          aria-invalid={problem ? true : undefined}
+                          aria-describedby={problem ? `rpiece-${c.id}-msg` : undefined}
+                        />
                       </div>
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        placeholder="0"
-                        className="input w-20 py-1.5 text-right"
-                        value={pieceQty[c.id] ?? ''}
-                        onChange={(e) => setPieceQty({ ...pieceQty, [c.id]: e.target.value })}
-                        aria-label={`Quantity of ${c.name}`}
-                      />
-                    </div>
-                  ))}
+                    )
+                  })}
               </div>
             </div>
           ) : (
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-sm font-medium">Quantity</label>
+            <Field label="Quantity" required error={errors.qty} hint={receivePreview || undefined}>
               <input
                 type="number"
                 min="0.0001"
                 step="any"
+                inputMode="decimal"
                 className="input"
                 value={form.unitQuantity}
-                onChange={(e) => setForm({ ...form, unitQuantity: e.target.value })}
-                required
+                onChange={(e) => {
+                  setForm({ ...form, unitQuantity: e.target.value })
+                  clear('qty')
+                }}
                 autoFocus
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">Unit</label>
+            </Field>
+            <Field label="Unit">
               <UnitSelect
                 item={selectedItem}
                 units={units}
                 value={form.unitId}
                 onChange={(unitId) => setForm({ ...form, unitId })}
               />
-            </div>
-            {receivePreview && (
-              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 sm:col-span-2">
-                {receivePreview}
-              </p>
-            )}
+            </Field>
           </div>
           )}
 

@@ -1,11 +1,18 @@
 import { useState } from 'react'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Eye, EyeOff, UserCircle, CheckCircle2 } from 'lucide-react'
 import { api } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
 import RecoveryCodesPanel from '../components/RecoveryCodesPanel'
+import { safeInternalPath } from '../utils/navigation'
 
 export default function ProfilePage() {
   const { user, updateSession } = useAuth()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  // set when a temporary password forced the person here: after changing it they continue to the page they asked for
+  const continueTo = safeInternalPath(searchParams.get('next'), '')
   const [name, setName] = useState(user?.name || '')
   const [username, setUsername] = useState(user?.username || '')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -20,6 +27,7 @@ export default function ProfilePage() {
   const wantsPassword = newPassword !== ''
   const needsCurrent = usernameChanged || wantsPassword
   const dirty = name.trim() !== user?.name || usernameChanged || wantsPassword
+  const { markSaved } = useUnsavedChanges(dirty)
 
   const submit = async (e) => {
     e.preventDefault()
@@ -35,7 +43,13 @@ export default function ProfilePage() {
       if (needsCurrent) payload.currentPassword = currentPassword
       if (wantsPassword) payload.newPassword = newPassword
       const data = await api.updateProfile(payload)
+      const wasForced = !!user?.mustChangePassword
       updateSession(data.token, data.user)
+      if (wasForced && !data.user.mustChangePassword && continueTo) {
+        markSaved() // saved: leaving now must not ask "discard?"
+        navigate(continueTo, { replace: true })
+        return
+      }
       setName(data.user.name)
       setUsername(data.user.username)
       setCurrentPassword('')

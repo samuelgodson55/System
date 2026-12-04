@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from '../utils/toast'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowUpFromLine, CheckCircle, Wrench, Package, PackageOpen, Info } from 'lucide-react'
+import { ArrowUpFromLine, Wrench, Package, PackageOpen, Info, AlertCircle } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import SearchBar from '../components/SearchBar'
@@ -13,7 +14,13 @@ import { useRecipients } from '../hooks/useRecipients'
 import { defaultUnitId, baseAbbr, fmtQty, factorFor } from '../utils/units'
 import { componentLabel, hasComponents } from '../utils/kits'
 import BulkStockForm from '../components/bulk/BulkStockForm'
+import { enterFlow } from '../hooks/useEnterFlow'
 import Select from '../components/Select'
+import Field from '../components/Field'
+import { useFormErrors } from '../hooks/useFormErrors'
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
+import { useUndoToast } from '../hooks/useUndoToast'
+import { lineLabel } from '../utils/format'
 
 const emptyForm = {
   unitId: '',
@@ -37,7 +44,7 @@ function setsToOpen(kit, qty) {
 }
 
 function SingleIssue() {
-  const { items, units, events, addTransaction, issueKit, convertToBase } = useInventory()
+  const { items, units, events, addTransaction, issueKit, convertToBase, unitFactor } = useInventory()
   const { user } = useAuth()
   const [params, setParams] = useSearchParams()
   const [search, setSearch] = useState('')
@@ -47,9 +54,13 @@ function SingleIssue() {
   const [pieceQty, setPieceQty] = useState({})
   const [pieceFilter, setPieceFilter] = useState('')
   const [form, setForm] = useState(emptyForm)
-  const [success, setSuccess] = useState(null)
-  const [error, setError] = useState('')
+  const [error, setError] = useState('') // a refusal from the server (field problems are shown next to their field)
   const [submitting, setSubmitting] = useState(false)
+  // after a save (or "Change") the search box takes focus, so the next item can be typed straight away
+  const [focusSearch, setFocusSearch] = useState(false)
+  const selectedRef = useRef(null) // what is selected NOW (a background save may fail after the person moved on)
+  const { errors, formRef, fail, clear } = useFormErrors()
+  const notify = useUndoToast()
   const { recipients, reload: reloadRecipients } = useRecipients()
   const [editingRecipient, setEditingRecipient] = useState(null)
 
@@ -72,6 +83,7 @@ function SingleIssue() {
     }
   }, [deptLocked, savedRecipient, form.department])
 
+  selectedRef.current = selectedItem
   const isKit = hasComponents(selectedItem)
   // Always read the live record so stock counts stay current after each issue
   const liveItem = selectedItem ? items.find((i) => i.id === selectedItem.id) || selectedItem : null
@@ -101,8 +113,8 @@ function SingleIssue() {
       ...f,
       unitId: defaultUnitId(item, units),
     }))
-    setSuccess(null)
     setError('')
+    clear()
     setSets('1')
     setPieceFilter('')
     if (hasComponents(item)) {
@@ -141,11 +153,14 @@ function SingleIssue() {
   }, [params])
 
   const reset = () => {
+    clear()
+    setError('')
     setForm(emptyForm)
     setSelectedItem(null)
     setSearch('')
     setSets('1')
     setPieceQty({})
+    setFocusSearch(true)
   }
 
   const people = {
@@ -156,97 +171,170 @@ function SingleIssue() {
     notes: form.notes,
   }
 
-  // Returns true when the issue went through (false = validation message shown)
-  const submitKit = async () => {
-    const fail = (msg) => {
-      setError(msg)
-      return false
+  // ---- live checks (shown beside the field while typing, before anything is sent) --------------------------
+  const abbr = liveItem && !isKit ? baseAbbr(liveItem, units) : ''
+  const stock = liveItem ? Number(liveItem.quantity) : 0
+  const factor = liveItem && !isKit && form.unitId ? unitFactor(form.unitId, liveItem) || 1 : 1
+  // the most of the chosen unit that can still be issued (whole units of a pack etc. when it does not divide evenly)
+  const maxInUnit = Math.floor((stock / factor + 1e-6) * 10000) / 10000
+  const qtyNumber = Number(form.unitQuantity)
+  const qtyLive = { error: '', warning: '', hint: '' }
+  if (liveItem && !isKit && qtyNumber > 0 && form.unitId) {
+    const base = convertToBase(qtyNumber, form.unitId, liveItem)
+    const left = Math.round((stock - base) * 10000) / 10000
+    const unit = units.find((u) => u.id === form.unitId)
+    const converted = unit && unit.id !== liveItem.baseUnitId && factorFor(unit, liveItem) !== 1
+    if (left < -1e-6) {
+      qtyLive.error =
+        stock <= 0
+          ? `None of this is in store (0 ${abbr})`
+          : `Only ${fmtQty(stock)} ${abbr} in store – you are trying to issue ${fmtQty(base)} ${abbr}`
+    } else if (Math.abs(left) <= 1e-6) {
+      qtyLive.warning = `This issues all the remaining stock – none will be left in store`
+    } else if (Number(liveItem.reorderLevel) > 0 && left <= Number(liveItem.reorderLevel)) {
+      qtyLive.warning = `Only ${fmtQty(left)} ${abbr} will be left – at or below the reorder level (${fmtQty(liveItem.reorderLevel)})`
+    } else {
+      qtyLive.hint = (converted ? `= ${fmtQty(base)} ${abbr} · ` : '') + `${fmtQty(left)} ${abbr} will be left in store`
     }
+    if (converted && (qtyLive.error || qtyLive.warning)) qtyLive.hint = `= ${fmtQty(base)} ${abbr}`
+  }
+  const setMax = () => {
+    if (maxInUnit > 0) setForm((f) => ({ ...f, unitQuantity: String(maxInUnit) }))
+    clear('qty')
+  }
+  const setsNumber = Number(sets)
+  const setsError =
+    isKit && kitMode === 'whole' && sets !== '' && Number.isInteger(setsNumber) && setsNumber > liveItem.quantity
+      ? liveItem.quantity <= 0
+        ? 'No complete sets in store'
+        : `Only ${liveItem.quantity} complete ${liveItem.quantity === 1 ? 'set' : 'sets'} in store`
+      : ''
+  const pieceProblem = (c) => {
+    const v = pieceQty[c.id]
+    if (v === undefined || v === '') return ''
+    const n = Number(v)
+    if (!Number.isInteger(n) || n < 0) return 'Use a whole number'
+    if (n > c.available) return c.available <= 0 ? 'None in store' : `Only ${c.available} in store`
+    return ''
+  }
+
+  // Everything that must be right before it is sent. Messages are keyed by field so each shows beside its field.
+  const validate = () => {
+    const p = {}
+    if (isKit) {
+      if (kitMode === 'whole') {
+        if (!Number.isInteger(setsNumber) || setsNumber < 1) p.sets = 'Enter a whole number of sets (1 or more)'
+        else if (setsError) p.sets = setsError
+      } else {
+        const chosen = liveItem.components.filter((c) => Number(pieceQty[c.id]) > 0)
+        if (!chosen.length) p.pieces = 'Enter a quantity for at least one piece'
+        for (const c of liveItem.components) {
+          const bad = pieceProblem(c)
+          if (bad) p[`piece:${c.id}`] = bad
+        }
+      }
+    } else if (form.unitQuantity === '') p.qty = 'Enter how many to issue'
+    else if (!(qtyNumber > 0)) p.qty = 'Quantity must be greater than 0'
+    else if (qtyLive.error) p.qty = qtyLive.error
+    if (!form.recipient.trim()) p.recipient = 'Choose a recipient or type a new name'
+    if (!form.department.trim()) p.department = 'Enter the department'
+    if (form.source === 'event' && !form.eventId) p.eventId = 'Select the event'
+    return p
+  }
+
+  // Is there anything typed that would be lost by leaving? (a picked item alone is not worth a warning)
+  const dirty =
+    !!selectedItem &&
+    (form.unitQuantity !== '' ||
+      form.recipient.trim() !== '' ||
+      form.notes.trim() !== '' ||
+      form.eventId !== '' ||
+      (!deptLocked && form.department.trim() !== '') ||
+      (isKit && (sets !== '1' || Object.values(pieceQty).some((v) => Number(v) > 0))))
+  useUnsavedChanges(dirty)
+
+  const submitKit = async () => {
     const kit = liveItem
     if (kitMode === 'whole') {
-      const n = Number(sets)
-      if (!Number.isInteger(n) || n < 1) return fail('Enter a whole number of sets')
-      if (n > kit.quantity) return fail(`Only ${kit.quantity} complete set(s) in store`)
-      await issueKit({ itemId: kit.id, mode: 'whole', sets: n, ...people })
-      setSuccess({
-        text: (
-          <>
-            Issued <strong>{n} {n === 1 ? 'set' : 'sets'}</strong> of <strong>{kit.name}</strong> —
-            all {kit.componentPieces * n} pieces are logged against {form.recipient}.
-          </>
-        ),
-      })
+      await issueKit({ itemId: kit.id, mode: 'whole', sets: setsNumber, ...people })
+      toast.success(
+        <>
+          Issued <strong>{setsNumber} {setsNumber === 1 ? 'set' : 'sets'}</strong> of <strong>{kit.name}</strong> to{' '}
+          <strong>{form.recipient}</strong> – all {kit.componentPieces * setsNumber} pieces are logged against them.
+        </>
+      )
     } else {
       const lines = kit.components
         .map((c) => ({ componentId: c.id, quantity: Number(pieceQty[c.id]) || 0 }))
         .filter((l) => l.quantity > 0)
-      if (!lines.length) return fail('Enter a quantity for at least one piece')
-      for (const l of lines) {
-        const c = kit.components.find((x) => x.id === l.componentId)
-        if (!Number.isInteger(l.quantity)) return fail(`${c.name}: use a whole number`)
-        if (l.quantity > c.available) {
-          return fail(`Only ${c.available} × ${c.name} in store`)
-        }
-      }
       const res = await issueKit({ itemId: kit.id, mode: 'pieces', lines, ...people })
       const total = lines.reduce((n, l) => n + l.quantity, 0)
-      setSuccess({
-        text: (
-          <>
-            Issued <strong>{total} {total === 1 ? 'piece' : 'pieces'}</strong> from{' '}
-            <strong>{kit.name}</strong>
-            {res.setsOpened > 0 &&
-              ` (${res.setsOpened} complete ${res.setsOpened === 1 ? 'set was' : 'sets were'} opened)`}
-            .
-          </>
-        ),
-      })
+      toast.success(
+        <>
+          Issued <strong>{total} {total === 1 ? 'piece' : 'pieces'}</strong> from <strong>{kit.name}</strong> to{' '}
+          <strong>{form.recipient}</strong>
+          {res.setsOpened > 0 && ` (${res.setsOpened} complete ${res.setsOpened === 1 ? 'set was' : 'sets were'} opened)`}.
+        </>
+      )
     }
-    return true
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
-    if (!selectedItem) return
+    if (!selectedItem || submitting) return
+    const problems = validate()
+    if (Object.keys(problems).length) return fail(problems)
+    clear()
     setSubmitting(true)
     try {
       if (isKit) {
-        if (await submitKit()) {
-          reset()
-          reloadRecipients()
-        }
+        await submitKit()
+        reset()
+        reloadRecipients()
         return
       }
-      if (!form.unitQuantity) return
-      const qty = Number(form.unitQuantity)
+      // Instant: the form clears and the stock figure drops now; the save runs in the background.
+      // When the server confirms, a notice with "Undo" appears. If it refuses, the entry is put back (unless the
+      // person already started another one) and the reason is shown - nobody is left thinking it went through.
+      const qty = qtyNumber
       const baseQty = convertToBase(qty, form.unitId, liveItem)
-      if (baseQty > liveItem.quantity + 1e-6) {
-        setError(`Insufficient stock. Available: ${fmtQty(liveItem.quantity)} ${baseAbbr(liveItem, units)}`)
-        return
-      }
-      await addTransaction({
-        itemId: selectedItem.id,
+      const sent = { item: selectedItem, form, search }
+      const unitAbbr = units.find((u) => u.id === form.unitId)?.abbreviation
+      const payload = {
+        itemId: sent.item.id,
         type: 'issue',
         quantity: baseQty,
-        unitId: form.unitId,
+        unitId: sent.form.unitId,
         unitQuantity: qty,
         ...people,
         performedBy: user?.name || 'Unknown',
-      })
-      setSuccess({
-        text: (
-          <>
-            Issued{' '}
-            <strong>
-              {qty} {units.find((u) => u.id === form.unitId)?.abbreviation}
-            </strong>{' '}
-            of <strong>{selectedItem.name}</strong> successfully.
-          </>
-        ),
-      })
+      }
+      const label = lineLabel(qty, unitAbbr, sent.item.name)
       reset()
-      reloadRecipients()
+      addTransaction(payload)
+        .then((saved) => {
+          reloadRecipients()
+          notify({
+            message: (
+              <>
+                Issued <strong>{label}</strong> to <strong>{payload.recipient}</strong>
+              </>
+            ),
+            ids: sent.item.itemType === 'kit' ? null : saved?.ids,
+            predictions: [{ itemId: sent.item.id, type: 'issue', quantity: baseQty }],
+            undoneMessage: `Undone – ${label} is back in stock.`,
+          })
+        })
+        .catch((err) => {
+          if (!selectedRef.current) {
+            setForm(sent.form)
+            setSelectedItem(sent.item)
+            setSearch(sent.search)
+            setError(err.message || 'Failed to issue')
+          }
+          toast.error(`Not issued – ${sent.item.name}: ${err.message || 'the server refused it'}. Nothing was saved.`)
+        })
     } catch (err) {
       setError(err.message || 'Failed to issue')
     } finally {
@@ -255,21 +343,6 @@ function SingleIssue() {
   }
 
   const qtyLabel = selectedItem?.itemType === 'kit' ? 'sets' : 'units'
-
-  // Live "what will actually leave stock" line, e.g. "= 20 L · 188 L will be left"
-  let issuePreview = null
-  if (liveItem && !isKit && Number(form.unitQuantity) > 0 && form.unitId) {
-    const base = convertToBase(Number(form.unitQuantity), form.unitId, liveItem)
-    const left = Math.round((Number(liveItem.quantity) - base) * 10000) / 10000
-    const abbr = baseAbbr(liveItem, units)
-    const unit = units.find((u) => u.id === form.unitId)
-    const converted = unit && unit.id !== liveItem.baseUnitId && factorFor(unit, liveItem) !== 1
-    issuePreview = {
-      text:
-        (converted ? `= ${fmtQty(base)} ${abbr} · ` : '') +
-        (left >= 0 ? `${fmtQty(left)} ${abbr} will be left in store` : `Only ${fmtQty(liveItem.quantity)} ${abbr} in store`),
-    }
-  }
 
   const shownPieces = isKit
     ? liveItem.components.filter((c) => c.name.toLowerCase().includes(pieceFilter.trim().toLowerCase()))
@@ -281,13 +354,6 @@ function SingleIssue() {
 
   return (
     <div className="space-y-6">
-      {success && (
-        <div className="flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-amber-800">
-          <CheckCircle className="h-5 w-5 shrink-0" />
-          <p className="text-sm">{success.text}</p>
-        </div>
-      )}
-
       {!selectedItem ? (
         <div className="card p-5">
           <label className="mb-2 block text-sm font-medium">Select Item</label>
@@ -295,6 +361,11 @@ function SingleIssue() {
             value={search}
             onChange={setSearch}
             placeholder="Search by name or SKU — or a piece inside a kit…"
+            autoFocus={focusSearch}
+            onEnter={() => {
+              const top = rows[0]
+              if (top) handleSelect(top.item, top.kind === 'piece' ? top.comp.id : null)
+            }}
           />
           <div className="mt-3 max-h-96 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
             {rows.slice(0, 30).map((row) =>
@@ -356,7 +427,7 @@ function SingleIssue() {
           </div>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="card space-y-5 p-5">
+        <form ref={formRef} noValidate onSubmit={handleSubmit} onKeyDown={enterFlow} className="card space-y-5 p-5">
           <div className="flex items-center justify-between rounded-lg bg-slate-50 px-4 py-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -384,7 +455,10 @@ function SingleIssue() {
           <IssueFaultWarning itemId={selectedItem.id} />
 
           {error && (
-            <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>
+            <div role="alert" className="flex items-start gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {error}
+            </div>
           )}
 
           {isKit ? (
@@ -412,6 +486,7 @@ function SingleIssue() {
                         onChange={() => {
                           setKitMode(value)
                           setError('')
+                          clear()
                         }}
                       />
                       <Icon className="mt-0.5 h-5 w-5 shrink-0 text-primary-600" />
@@ -426,20 +501,28 @@ function SingleIssue() {
 
               {kitMode === 'whole' ? (
                 <div className="space-y-3">
-                  <div className="sm:w-1/2">
-                    <label className="mb-1 block text-sm font-medium">Number of sets</label>
+                  <Field
+                    label="Number of sets"
+                    required
+                    className="sm:w-1/2"
+                    error={errors.sets || setsError}
+                    hint={`${liveItem.quantity} complete ${liveItem.quantity === 1 ? 'set' : 'sets'} in store`}
+                    action={liveItem.quantity > 0 ? { label: `Use ${liveItem.quantity}`, onClick: () => { setSets(String(liveItem.quantity)); clear('sets') } } : undefined}
+                  >
                     <input
                       type="number"
                       min="1"
                       step="1"
-                      max={liveItem.quantity}
+                      inputMode="numeric"
                       className="input"
                       value={sets}
-                      onChange={(e) => setSets(e.target.value)}
-                      required
+                      onChange={(e) => {
+                        setSets(e.target.value)
+                        clear('sets')
+                      }}
                       autoFocus
                     />
-                  </div>
+                  </Field>
                   <details className="rounded-lg border border-slate-200 text-sm">
                     <summary className="cursor-pointer px-4 py-2.5 font-medium text-slate-700">
                       Everything that goes out with it ({liveItem.componentPieces * (Number(sets) || 1)} pieces)
@@ -465,9 +548,15 @@ function SingleIssue() {
                     </span>
                   </div>
                   <SearchBar value={pieceFilter} onChange={setPieceFilter} placeholder="Filter pieces…" />
+                  {errors.pieces && (
+                    <p role="alert" className="flex items-center gap-1.5 text-xs text-red-600">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {errors.pieces}
+                    </p>
+                  )}
                   <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
                     {shownPieces.map((c) => {
                       const val = pieceQty[c.id] ?? ''
+                      const problem = errors[`piece:${c.id}`] || pieceProblem(c)
                       return (
                         <div
                           key={c.id}
@@ -483,19 +572,28 @@ function SingleIssue() {
                             <p className="text-xs text-slate-400">
                               {c.available} in store{c.outstanding > 0 ? ` · ${c.outstanding} out` : ''}
                             </p>
+                            {problem && (
+                              <p id={`piece-${c.id}-msg`} role="alert" className="mt-0.5 flex items-center gap-1 text-xs text-red-600">
+                                <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" /> {problem}
+                              </p>
+                            )}
                           </div>
                           <input
                             type="number"
                             min="0"
-                            max={c.available}
                             step="1"
                             inputMode="numeric"
                             placeholder="0"
                             disabled={c.available === 0}
-                            className="input w-20 py-1.5 text-right"
+                            className={`input w-20 py-1.5 text-right ${problem ? 'input-error' : ''}`}
                             value={val}
-                            onChange={(e) => setPieceQty({ ...pieceQty, [c.id]: e.target.value })}
+                            onChange={(e) => {
+                              setPieceQty({ ...pieceQty, [c.id]: e.target.value })
+                              clear('pieces', `piece:${c.id}`)
+                            }}
                             aria-label={`Quantity of ${c.name}`}
+                            aria-invalid={problem ? true : undefined}
+                            aria-describedby={problem ? `piece-${c.id}-msg` : undefined}
                           />
                         </div>
                       )
@@ -516,77 +614,84 @@ function SingleIssue() {
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-sm font-medium">Quantity ({qtyLabel})</label>
+              <Field
+                label={`Quantity (${qtyLabel})`}
+                required
+                error={errors.qty || qtyLive.error}
+                warning={qtyLive.warning}
+                hint={qtyLive.hint || `${fmtQty(stock)} ${abbr} in store`}
+                action={maxInUnit > 0 && (errors.qty || qtyLive.error) ? { label: `Use ${fmtQty(maxInUnit)}`, onClick: setMax } : undefined}
+              >
                 <input
                   type="number"
                   min="0.0001"
                   step="any"
+                  inputMode="decimal"
                   className="input"
                   value={form.unitQuantity}
-                  onChange={(e) => setForm({ ...form, unitQuantity: e.target.value })}
-                  required
+                  onChange={(e) => {
+                    setForm({ ...form, unitQuantity: e.target.value })
+                    clear('qty')
+                  }}
                   autoFocus
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium">Unit</label>
+              </Field>
+              <Field label="Unit">
                 <UnitSelect
                   item={liveItem}
                   units={units}
                   value={form.unitId}
                   onChange={(unitId) => setForm({ ...form, unitId })}
                 />
-              </div>
-              {issuePreview && (
-                <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 sm:col-span-2">
-                  {issuePreview.text}
-                </p>
-              )}
+              </Field>
             </div>
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-sm font-medium">Recipient</label>
+            <Field label="Recipient" required error={errors.recipient}>
               <RecipientCombobox
                 value={form.recipient}
-                onChange={(recipient) => setForm((f) => ({ ...f, recipient }))}
+                onChange={(recipient) => {
+                  setForm((f) => ({ ...f, recipient }))
+                  clear('recipient')
+                }}
                 recipients={recipients}
-                onPick={(r, { explicit }) =>
+                onPick={(r, { explicit }) => {
                   setForm((f) => ({
                     ...f,
                     // choosing from the list offers their usual department; just tabbing past a
                     // matching name never overwrites a department that is already filled in
                     department: r.department ? r.department : explicit ? '' : f.department || '',
                   }))
-                }
+                  clear('department')
+                }}
                 onEdit={user?.role === 'admin' ? setEditingRecipient : undefined}
               />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium">Department</label>
+            </Field>
+            <Field
+              label="Department"
+              required
+              error={errors.department}
+              hint={deptLocked ? `${savedRecipient.name}’s department. To change it, use “Edit” under the recipient.` : undefined}
+            >
               <input
                 className={`input ${deptLocked ? 'bg-slate-50 text-slate-600' : ''}`}
                 value={form.department}
-                onChange={(e) => setForm({ ...form, department: e.target.value })}
+                onChange={(e) => {
+                  setForm({ ...form, department: e.target.value })
+                  clear('department')
+                }}
                 placeholder="e.g. IT, Maintenance"
                 list="issue-departments"
                 maxLength={120}
                 readOnly={deptLocked}
-                required
               />
-              {deptLocked && (
-                <p className="mt-1 text-xs text-slate-500">
-                  {savedRecipient.name}’s department. To change it, use “Edit” under the recipient.
-                </p>
-              )}
-              <datalist id="issue-departments">
-                {departments.map((d) => (
-                  <option key={d} value={d} />
-                ))}
-              </datalist>
-            </div>
+            </Field>
+            <datalist id="issue-departments">
+              {departments.map((d) => (
+                <option key={d} value={d} />
+              ))}
+            </datalist>
           </div>
 
           <div>
@@ -606,7 +711,10 @@ function SingleIssue() {
                     name="source"
                     value={s}
                     checked={form.source === s}
-                    onChange={() => setForm({ ...form, source: s })}
+                    onChange={() => {
+                      setForm({ ...form, source: s })
+                      clear('eventId')
+                    }}
                     className="sr-only"
                   />
                   {s === 'site' ? 'Site Use' : 'Event'}
@@ -616,13 +724,14 @@ function SingleIssue() {
           </div>
 
           {form.source === 'event' && (
-            <div>
-              <label className="mb-1 block text-sm font-medium">Event</label>
+            <Field label="Event" required error={errors.eventId}>
               <Select
                 className="input"
                 value={form.eventId}
-                onChange={(e) => setForm({ ...form, eventId: e.target.value })}
-                required
+                onChange={(e) => {
+                  setForm({ ...form, eventId: e.target.value })
+                  clear('eventId')
+                }}
               >
                 <option value="">Select event…</option>
                 {activeEvents.map((e) => (
@@ -631,7 +740,7 @@ function SingleIssue() {
                   </option>
                 ))}
               </Select>
-            </div>
+            </Field>
           )}
 
           <div>
@@ -684,8 +793,9 @@ const TABS = [
  * form is not lost when switching tabs.
  */
 export default function IssueStock() {
-  const [params] = useSearchParams()
-  const [tab, setTab] = useState(params.get('mode') === 'bulk' ? 'bulk' : 'single')
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('mode') === 'bulk' ? 'bulk' : 'single'
+  const setTab = (id) => setParams(id === 'bulk' ? { mode: 'bulk' } : {})
   return (
     <div className={`mx-auto space-y-5 ${tab === 'bulk' ? 'max-w-4xl' : 'max-w-2xl'}`}>
       <div>

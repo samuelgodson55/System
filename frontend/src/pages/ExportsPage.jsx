@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useUrlParams } from '../hooks/useUrlParams'
 import { Download, FileText, FileJson, Loader2, ShieldCheck } from 'lucide-react'
 import { format, subDays, startOfMonth } from 'date-fns'
 import { api } from '../utils/api'
@@ -8,6 +9,7 @@ import { useInventory } from '../context/InventoryContext'
 import { useSite } from '../context/SiteContext'
 import ServerExportButtons from '../components/ServerExportButtons'
 import Select from '../components/Select'
+import { PageSkeleton } from '../components/Skeleton'
 
 const iso = (d) => format(d, 'yyyy-MM-dd')
 
@@ -165,7 +167,9 @@ export default function ExportsPage() {
   const isAdmin = user?.role === 'admin'
   const [catalog, setCatalog] = useState(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState('')
+  const [urlState, setUrl] = useUrlParams({ tab: '' })
+  const tab = urlState.tab
+  const setTab = (id) => setUrl({ tab: id })
 
   useEffect(() => {
     api.getExportCatalog().then((r) => setCatalog(r.datasets)).catch((e) => setError(e.message))
@@ -191,7 +195,7 @@ export default function ExportsPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Reports &amp; Exports</h1>
         <p className="text-sm text-slate-500">
-          Download your data as CSV (opens in Excel / Google Sheets, complete, no row limit) or a
+          Download your data as an Excel workbook (.xlsx), CSV (complete, no row limit) or a
           printable PDF. Times use this device&apos;s time zone.
           {isMultiSite && activeSite && (
             <>
@@ -203,7 +207,7 @@ export default function ExportsPage() {
       </div>
 
       {error && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
-      {!catalog && !error && <p className="py-12 text-center text-sm text-slate-400">Loading…</p>}
+      {!catalog && !error && <PageSkeleton variant="form" />}
 
       {tabs.length > 0 && (
         <div role="tablist" aria-label="Report type" className="flex gap-1 overflow-x-auto border-b border-slate-200">

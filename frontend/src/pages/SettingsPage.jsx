@@ -44,7 +44,7 @@ export default function SettingsPage() {
     <div className="mx-auto max-w-xl">
       <h2 className="mb-1 text-xl font-semibold text-slate-800">Company settings</h2>
       <p className="mb-6 text-sm text-slate-500">
-        Shown on the sign-in page, sidebar, page header, browser tab and on CSV / PDF exports.
+        Shown on the sign-in page, sidebar, page header, browser tab and on Excel / CSV / PDF exports.
       </p>
 
       <form onSubmit={submit} className="card space-y-5 p-5">

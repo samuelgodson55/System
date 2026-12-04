@@ -1,7 +1,8 @@
 import { useState, useMemo, useEffect, useDeferredValue, Fragment } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
+import { useUrlParams, toPage, oneOf } from '../hooks/useUrlParams'
 import {
-  Plus, Download, FileText, Package, Pencil, Trash2, ChevronRight, ChevronDown,
+  Plus, Package, Pencil, Trash2, ChevronRight, ChevronDown,
   ArrowUpFromLine, ChevronsUpDown, Tags, AlertTriangle,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
@@ -14,15 +15,20 @@ import ColumnPicker from '../components/ColumnPicker'
 import StatusBadge from '../components/StatusBadge'
 import FaultBadge from '../components/FaultBadge'
 import EmptyState from '../components/EmptyState'
-import { exportToCSV, exportToPDF, filterByDateRange } from '../utils/export'
-import ExportDialog from '../components/ExportDialog'
+import { exportRowsToXLSX, exportToPDF, filterByDateRange, tableWriters } from '../utils/export'
+import ExportButton from '../components/ExportButton'
 import { inventoryOverview, inventoryFilters } from '../utils/exportSummary'
+import { highlightsForInventory } from '../utils/highlight'
 import { formatDate } from '../utils/format'
 import { componentLabel, hasComponents } from '../utils/kits'
 import { baseAbbr, usesSystemBase, fmtQty } from '../utils/units'
 import Select from '../components/Select'
+import { useConfirm } from '../components/ConfirmProvider'
+import { toast } from '../utils/toast'
+import { SkeletonTable } from '../components/Skeleton'
 
 const PAGE_SIZE = 8
+const URL_DEFAULTS = { q: '', page: '1', category: '', type: '', lowStock: '' }
 
 const COLUMNS_STORAGE_KEY = 'inventory_visible_columns'
 
@@ -44,7 +50,7 @@ const looseNote = (i) =>
     <span className="block text-xs font-normal text-slate-400">+ {i.loosePieces} loose pcs</span>
   ) : null
 
-// Every column the inventory table can show. `text` is the plain value used for CSV/PDF export.
+// Every column the inventory table can show. `text` is the plain value used for Excel/CSV/PDF export.
 const COLUMNS = [
   { key: 'sku', label: 'SKU', text: (i) => i.sku,
     td: 'px-4 py-3 font-mono text-xs text-slate-500', render: (i) => i.sku },
@@ -167,38 +173,32 @@ function loadVisibleColumns() {
 }
 
 export default function InventoryList() {
-  const { items, units, categories, deleteItem } = useInventory()
+  const confirm = useConfirm()
+  const { items, units, categories, deleteItem, loading: inventoryLoading } = useInventory()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
+  // search, filters and page live in the address bar: shareable, bookmarkable, Back-button friendly
+  const [urlState, setUrl] = useUrlParams(URL_DEFAULTS)
+  const search = urlState.q
+  const page = toPage(urlState.page)
+  const categoryFilter = urlState.category
+  const typeFilter = oneOf(urlState.type, ['consumable', 'reusable', 'kit'], '')
+  const lowOnly = ['1', 'true'].includes(urlState.lowStock)
+  const setSearch = (v) => setUrl({ q: v, page: 1 }, { replace: true })
+  const setPage = (n) => setUrl({ page: n })
+  const setCategoryFilter = (v) => setUrl({ category: typeof v === 'function' ? v(categoryFilter) : v, page: 1 }, { replace: true })
+  const setTypeFilter = (v) => setUrl({ type: v, page: 1 }, { replace: true })
+  const setLowOnly = (on) => setUrl({ lowStock: on, page: 1 }, { replace: true })
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState(null)
-  const [categoryFilter, setCategoryFilter] = useState('')
   const [managingCategories, setManagingCategories] = useState(false)
 
   // a category filter that was renamed / merged away would otherwise show an empty list
   useEffect(() => {
-    if (categoryFilter && !categories.some((c) => c.toLowerCase() === categoryFilter.toLowerCase())) {
+    if (!inventoryLoading && categories.length > 0 && categoryFilter && !categories.some((c) => c.toLowerCase() === categoryFilter.toLowerCase())) {
       setCategoryFilter('')
     }
-  }, [categories, categoryFilter])
-  const [typeFilter, setTypeFilter] = useState('')
-  // "Low stock only" lives in the URL (?lowStock=1) so the dashboard's "View all" can link straight to it
-  const [searchParams, setSearchParams] = useSearchParams()
-  const lowOnly = ['1', 'true'].includes(searchParams.get('lowStock') || '')
-  const setLowOnly = (on) => {
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        on ? next.set('lowStock', '1') : next.delete('lowStock')
-        return next
-      },
-      { replace: true }
-    )
-    setPage(1)
-  }
-  const [exportFmt, setExportFmt] = useState(null) // 'csv' | 'pdf' | null
+  }, [categories, categoryFilter, inventoryLoading])
   const [visibleCols, setVisibleCols] = useState(loadVisibleColumns)
   const [openKits, setOpenKits] = useState(() => new Set())
 
@@ -273,8 +273,9 @@ export default function InventoryList() {
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE)
   // keep the page valid when deleting/filtering leaves fewer pages
   useEffect(() => {
-    if (page > 1 && page > totalPages) setPage(Math.max(1, totalPages))
-  }, [page, totalPages])
+    if (!inventoryLoading && page > 1 && page > totalPages) setUrl({ page: Math.max(1, totalPages) }, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, totalPages, inventoryLoading])
   const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
   const openCreate = () => {
@@ -290,12 +291,19 @@ export default function InventoryList() {
 
   const handleDelete = async (id) => {
     if (!isAdmin) return
-    if (window.confirm('Delete this item AND its whole stock history? This cannot be undone.')) {
-      try {
-        await deleteItem(id)
-      } catch (err) {
-        alert(err.message || 'Could not delete the item')
-      }
+    const target = items.find((i) => i.id === id)
+    const ok = await confirm({
+      title: target ? `Delete “${target.name}”?` : 'Delete this item?',
+      message: 'This deletes the item AND its whole stock history. It cannot be undone.',
+      confirmLabel: 'Delete item',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      await deleteItem(id)
+      toast.success(target ? `Deleted “${target.name}”.` : 'Item deleted.')
+    } catch (err) {
+      toast.error(`Could not delete${target ? ` “${target.name}”` : ''}: ${err.message || 'the server refused it'}`)
     }
   }
 
@@ -322,15 +330,19 @@ export default function InventoryList() {
     filters: inventoryFilters({ search: search.trim(), category: categoryFilter, type: typeFilter, lowOnly }),
   })
 
-  const handleExportCSV = (exportFrom, exportTo) => {
+  // Excel and CSV share the same rows (as objects); `fmt` picks the writer
+  const handleExportTable = (exportFrom, exportTo, fmt = 'csv') => {
     const data = exportRows(exportFrom, exportTo).map(({ cells }) =>
       Object.fromEntries(shownColumns.map((c, idx) => [c.label, cells[idx]]))
     )
     if (data.length === 0) return 'No items match the selected date range (filtered on last updated).'
-    exportToCSV(data, 'inventory', {
+    const labels = shownColumns.map((c) => c.label)
+    const list = exportRows(exportFrom, exportTo)
+    return tableWriters[fmt](data, 'inventory', {
       fromDate: exportFrom,
       toDate: exportTo,
       prefiltered: true,
+      highlights: highlightsForInventory(labels, list.map((r) => r.cells), list.map((r) => r.kind)),
       ...exportMeta(exportFrom, exportTo),
     })
   }
@@ -340,12 +352,36 @@ export default function InventoryList() {
     if (rows.length === 0) return 'No items match the selected date range (filtered on last updated).'
     // kits are bold group rows with their pieces underneath
     const rowKinds = exportRows(exportFrom, exportTo).map((_, idx, all) => all[idx].kind)
-    exportToPDF('Inventory Report', shownColumns.map((c) => c.label), rows, 'inventory', {
+    const labels = shownColumns.map((c) => c.label)
+    return exportToPDF('Inventory Report', labels, rows, 'inventory', {
       fromDate: exportFrom,
       toDate: exportTo,
       rowKinds,
+      highlights: highlightsForInventory(labels, rows, rowKinds),
       ...exportMeta(exportFrom, exportTo),
     })
+  }
+
+  const handleExportXLSX = (exportFrom, exportTo) => {
+    const list = exportRows(exportFrom, exportTo)
+    if (list.length === 0) return 'No items match the selected date range (filtered on last updated).'
+    // same layout as the PDF: kits are bold group rows with their pieces underneath
+    const labels = shownColumns.map((c) => c.label)
+    const cellRows = list.map((r) => r.cells)
+    const rowKinds = list.map((r) => r.kind)
+    return exportRowsToXLSX('Inventory Report', labels, cellRows, 'inventory', {
+      fromDate: exportFrom,
+      toDate: exportTo,
+      rowKinds,
+      highlights: highlightsForInventory(labels, cellRows, rowKinds),
+      ...exportMeta(exportFrom, exportTo),
+    })
+  }
+
+  const handleExport = (fmt, from, to) => {
+    if (fmt === 'pdf') return handleExportPDF(from, to)
+    if (fmt === 'xlsx') return handleExportXLSX(from, to)
+    return handleExportTable(from, to, 'csv')
   }
 
   return (
@@ -372,12 +408,7 @@ export default function InventoryList() {
             onChange={setVisibleCols}
             onReset={() => setVisibleCols(DEFAULT_COLUMNS)}
           />
-          <button onClick={() => setExportFmt('csv')} className="btn-secondary">
-            <Download className="h-4 w-4" /> CSV
-          </button>
-          <button onClick={() => setExportFmt('pdf')} className="btn-secondary">
-            <FileText className="h-4 w-4" /> PDF
-          </button>
+          <ExportButton title="Export inventory" withRange rangeLabel="Last updated date" onExport={handleExport} />
           <button onClick={openCreate} className="btn-primary">
             <Plus className="h-4 w-4" /> Add Item
           </button>
@@ -392,7 +423,6 @@ export default function InventoryList() {
               value={search}
               onChange={(v) => {
                 setSearch(v)
-                setPage(1)
               }}
               placeholder="Search by name, SKU, category, location…"
             />
@@ -401,7 +431,6 @@ export default function InventoryList() {
             value={categoryFilter}
             onChange={(e) => {
               setCategoryFilter(e.target.value)
-              setPage(1)
             }}
             className="input w-full sm:w-40"
           >
@@ -416,7 +445,6 @@ export default function InventoryList() {
             value={typeFilter}
             onChange={(e) => {
               setTypeFilter(e.target.value)
-              setPage(1)
             }}
             className="input w-full sm:w-36"
           >
@@ -442,7 +470,9 @@ export default function InventoryList() {
       </div>
 
       <div className="card overflow-hidden">
-        {paged.length === 0 ? (
+        {paged.length === 0 && inventoryLoading ? (
+          <SkeletonTable rows={8} cols={5} />
+        ) : paged.length === 0 ? (
           <EmptyState
             icon={Package}
             title="No items found"
@@ -561,12 +591,6 @@ export default function InventoryList() {
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         item={editing}
-      />
-      <ExportDialog
-        format={exportFmt}
-        title="Export inventory"
-        onClose={() => setExportFmt(null)}
-        onConfirm={(from, to) => (exportFmt === 'csv' ? handleExportCSV(from, to) : handleExportPDF(from, to))}
       />
     </div>
   )

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -8,8 +8,6 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   RotateCcw,
-  Download,
-  FileText,
   Boxes,
   PackageCheck,
 } from 'lucide-react'
@@ -17,50 +15,116 @@ import { useInventory } from '../context/InventoryContext'
 import { api } from '../utils/api'
 import StatusBadge from '../components/StatusBadge'
 import { formatDateTime } from '../utils/format'
-import { exportToCSV, exportToPDF, filterByDateRange } from '../utils/export'
+import { exportRowsToXLSX, exportToPDF, filterByDateRange, tableWriters } from '../utils/export'
+import { highlightsForTransactionRows } from '../utils/highlight'
 import { transactionsOverview } from '../utils/exportSummary'
-import ExportDialog from '../components/ExportDialog'
+import ExportButton from '../components/ExportButton'
 import ItemFormModal from '../components/ItemFormModal'
 import { hasComponents } from '../utils/kits'
 import { unitsForItem, baseAbbr, fmtQty, stockBreakdown } from '../utils/units'
 import ItemFaultsPanel from '../components/ItemFaultsPanel'
 import FaultBadge from '../components/FaultBadge'
 import Select from '../components/Select'
+import Pagination from '../components/Pagination'
+import { usePageTitle } from '../hooks/usePageTitle'
+import { RecordNotFound } from '../components/StatusPage'
+import { useConfirm } from '../components/ConfirmProvider'
+import { toast } from '../utils/toast'
+import { PageSkeleton, RowsSkeleton } from '../components/Skeleton'
+
+const KIT_PAGE_SIZE = 10
+const HISTORY_PAGE_SIZE = 10
+const EXPORT_CHUNK = 2000
 
 export default function ItemDetail() {
+  const confirm = useConfirm()
   const { id } = useParams()
   const navigate = useNavigate()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
-  const { items, getUnit, unitFactor, events, deleteItem, units, repackKit } = useInventory()
-  const [exportFmt, setExportFmt] = useState(null) // 'csv' | 'pdf' | null
+  const { items, getUnit, unitFactor, events, deleteItem, units, repackKit, loading: inventoryLoading } = useInventory()
   const [pieceFilter, setPieceFilter] = useState('all') // history filter for kits
   const [repackError, setRepackError] = useState('')
   const [repacking, setRepacking] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
 
   const item = items.find((i) => i.id === id)
-  // History is fetched for this item only (latest 2,000 lines) instead of living in memory
-  const [allTxns, setAllTxns] = useState([])
+  usePageTitle(item?.name)
+  // History is paged on the server: only the visible page (HISTORY_PAGE_SIZE rows) is ever downloaded.
+  const [history, setHistory] = useState({ rows: [], total: 0 })
+  const [historyPage, setHistoryPage] = useState(1)
+  const [historyLoading, setHistoryLoading] = useState(true)
+  const [historyError, setHistoryError] = useState('')
+  const [kitPage, setKitPage] = useState(1)
+  const [kitSearch, setKitSearch] = useState('')
   // Anything that changes what is in store (sets, loose pieces, pieces out) must reload the history
   const stamp = `${item?.updatedAt || ''}:${item?.quantity ?? ''}:${item?.loosePieces ?? ''}:${item?.piecesOut ?? ''}`
+  const isKit = hasComponents(item)
+
+  // Another item or another piece filter starts again from the first page
+  useEffect(() => {
+    setHistoryPage(1)
+    setKitPage(1)
+    setKitSearch('')
+    setPieceFilter('all')
+  }, [id])
+  useEffect(() => setHistoryPage(1), [pieceFilter])
+  useEffect(() => setKitPage(1), [kitSearch])
+
   useEffect(() => {
     let live = true
+    setHistoryLoading(true)
+    setHistoryError('')
     api
-      .getTransactions({ itemId: id, limit: 2000 })
-      .then((rows) => live && setAllTxns(rows))
-      .catch(console.error)
+      .getTransactions({
+        itemId: id,
+        withTotal: 1,
+        ...(isKit && pieceFilter !== 'all' ? { piece: pieceFilter } : {}),
+        limit: HISTORY_PAGE_SIZE,
+        offset: (historyPage - 1) * HISTORY_PAGE_SIZE,
+      })
+      .then((res) => {
+        if (!live) return
+        const total = res.total || 0
+        const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE))
+        if (historyPage > pages) return setHistoryPage(pages)
+        setHistory({ rows: res.transactions || [], total })
+      })
+      .catch((e) => live && setHistoryError(e.message || 'Failed to load history'))
+      .finally(() => live && setHistoryLoading(false))
     return () => {
       live = false
     }
-  }, [id, stamp])
-  const isKit = hasComponents(item)
-  const txns =
-    !isKit || pieceFilter === 'all'
-      ? allTxns
-      : allTxns.filter((t) =>
-          pieceFilter === 'whole' ? !t.componentId : t.componentId === pieceFilter
-        )
+  }, [id, stamp, historyPage, pieceFilter, isKit])
+  const txns = history.rows
+  const historyPages = Math.max(1, Math.ceil(history.total / HISTORY_PAGE_SIZE))
+
+  // Kit lines are paged in the browser (they all arrive with the item); a search box narrows long kits
+  const kitLines = useMemo(() => {
+    const all = item?.components || []
+    const q = kitSearch.trim().toLowerCase()
+    return q ? all.filter((c) => c.name.toLowerCase().includes(q)) : all
+  }, [item?.components, kitSearch])
+  const kitPages = Math.max(1, Math.ceil(kitLines.length / KIT_PAGE_SIZE))
+  const safeKitPage = Math.min(kitPage, kitPages)
+  const kitRows = kitLines.slice((safeKitPage - 1) * KIT_PAGE_SIZE, safeKitPage * KIT_PAGE_SIZE)
+
+  // Exports cover the whole date range, not just the visible page: fetched on demand in chunks
+  const fetchAllForExport = async (from, to) => {
+    const rows = []
+    for (let offset = 0; ; offset += EXPORT_CHUNK) {
+      const chunk = await api.getTransactions({
+        itemId: id,
+        ...(isKit && pieceFilter !== 'all' ? { piece: pieceFilter } : {}),
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+        limit: EXPORT_CHUNK,
+        offset,
+      })
+      rows.push(...chunk)
+      if (chunk.length < EXPORT_CHUNK) return rows
+    }
+  }
   const pieceLabel = (t) => (t.componentName ? t.componentName : 'Whole kit')
   const qtyText = (t, unit) =>
     isKit
@@ -68,30 +132,43 @@ export default function ItemDetail() {
       : `${t.unitQuantity} ${unit?.abbreviation || ''}`
 
   if (!item) {
-    return (
-      <div className="py-20 text-center">
-        <p className="text-lg text-slate-500">Item not found</p>
-        <Link to="/inventory" className="mt-4 inline-block text-primary-600 hover:underline">
-          ← Back to inventory
-        </Link>
-      </div>
-    )
+    // the stock list is still downloading: do not flash "not found" for a valid link
+    if (inventoryLoading) {
+      return (
+        <PageSkeleton variant="detail" />
+      )
+    }
+    return <RecordNotFound what="Item" listPath="/inventory" listLabel="Back to inventory" />
   }
 
   // Only leave the page once the server has really deleted it (it refuses, e.g., while the item is
   // still issued out, and staff accounts cannot delete at all) and show the reason instead of failing silently.
   const handleDelete = async () => {
-    if (!window.confirm('Delete this item AND its whole stock history? This cannot be undone.')) return
+    const ok = await confirm({
+      title: `Delete “${item.name}”?`,
+      message: 'This deletes the item AND its whole stock history. It cannot be undone.',
+      confirmLabel: 'Delete item',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
-      await deleteItem(item.id)
-      navigate('/inventory')
+      await deleteItem(item.id, { optimistic: false }) // this screen shows the item: it must not flash "not found" while waiting
+      toast.success(`Deleted “${item.name}”.`)
+      navigate('/inventory', { replace: true }) // replace: Back must not return to the deleted item
     } catch (err) {
-      alert(err.message || 'Could not delete the item')
+      toast.error(`Could not delete “${item.name}”: ${err.message || 'the server refused it'}`)
     }
   }
 
-  const handleExportCSV = (exportFrom, exportTo) => {
-    const data = filterByDateRange(txns, 'createdAt', exportFrom, exportTo).map((t) => {
+  // Excel and CSV share the same rows (as objects); `fmt` picks the writer
+  const handleExportTable = async (exportFrom, exportTo, fmt = 'csv') => {
+    let all
+    try {
+      all = await fetchAllForExport(exportFrom, exportTo)
+    } catch (e) {
+      return e.message || 'Could not load the history to export.'
+    }
+    const data = filterByDateRange(all, 'createdAt', exportFrom, exportTo).map((t) => {
       const unit = getUnit(t.unitId)
       const evt = events.find((e) => e.id === t.eventId)
       return {
@@ -111,22 +188,30 @@ export default function ItemDetail() {
       }
     })
     if (data.length === 0) return 'No transactions in the selected date range.'
-    exportToCSV(data, `history_${item.sku}`, {
+    return tableWriters[fmt](data, `history_${item.sku}`, {
       fromDate: exportFrom,
       toDate: exportTo,
       prefiltered: true,
+      highlights: highlightsForTransactionRows(Object.keys(data[0]), data.map((r) => Object.values(r))),
       title: `History - ${item.name}`,
       summary: [
         { label: 'SKU', value: item.sku },
         { label: 'Category', value: item.category },
-        ...transactionsOverview(filterByDateRange(txns, 'createdAt', exportFrom, exportTo)),
+        ...transactionsOverview(filterByDateRange(all, 'createdAt', exportFrom, exportTo)),
       ],
       filters: [`Item: ${item.name} (${item.sku})`],
     })
   }
 
-  const handleExportPDF = (exportFrom, exportTo) => {
-    const list = filterByDateRange(txns, 'createdAt', exportFrom, exportTo)
+  // The compact report layout, as a PDF or an Excel sheet
+  const handleExportReport = async (exportFrom, exportTo, fmt = 'pdf') => {
+    let all
+    try {
+      all = await fetchAllForExport(exportFrom, exportTo)
+    } catch (e) {
+      return e.message || 'Could not load the history to export.'
+    }
+    const list = filterByDateRange(all, 'createdAt', exportFrom, exportTo)
     if (list.length === 0) return 'No transactions in the selected date range.'
     const headers = ['Date', 'Type', ...(isKit ? ['Piece'] : []), 'Qty', 'Unit', 'Recipient', 'Dept', 'Source', 'Notes', 'By']
     const rows = list.map((t) => {
@@ -144,9 +229,11 @@ export default function ItemDetail() {
         t.performedBy,
       ]
     })
-    exportToPDF(`History — ${item.name}`, headers, rows, `history_${item.sku}`, {
+    const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
+    return write(`History — ${item.name}`, headers, rows, `history_${item.sku}`, {
       fromDate: exportFrom,
       toDate: exportTo,
+      highlights: highlightsForTransactionRows(headers, rows),
       summary: [
         { label: 'SKU', value: item.sku },
         { label: 'Category', value: item.category },
@@ -155,6 +242,9 @@ export default function ItemDetail() {
       filters: [`Item: ${item.name} (${item.sku})`],
     })
   }
+
+  const handleExport = (fmt, from, to) =>
+    fmt === 'csv' ? handleExportTable(from, to, 'csv') : handleExportReport(from, to, fmt)
 
   // Stock expressed in every unit that applies to this item. The item's own base unit is the
   // one the stock number is stored in (factor 1, whatever its default factor says); every other
@@ -281,9 +371,21 @@ export default function ItemDetail() {
                   : ''}
               </span>
             </div>
-            <Link to={`/issue?item=${item.id}`} className="btn-secondary text-xs">
-              <ArrowUpFromLine className="h-3.5 w-3.5" /> Issue
-            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              {item.components.length > KIT_PAGE_SIZE && (
+                <input
+                  type="search"
+                  className="input w-44 py-1 text-xs"
+                  placeholder="Search pieces…"
+                  aria-label="Search pieces in this kit"
+                  value={kitSearch}
+                  onChange={(e) => setKitSearch(e.target.value)}
+                />
+              )}
+              <Link to={`/issue?item=${item.id}`} className="btn-secondary text-xs">
+                <ArrowUpFromLine className="h-3.5 w-3.5" /> Issue
+              </Link>
+            </div>
           </div>
 
           {item.repackableSets > 0 && (
@@ -334,7 +436,7 @@ export default function ItemDetail() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {item.components.map((c) => (
+                {kitRows.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-50">
                     <td className="px-4 py-2.5">
                       <Link
@@ -361,8 +463,18 @@ export default function ItemDetail() {
                     <td className="px-4 py-2.5 text-slate-500">{c.notes || ''}</td>
                   </tr>
                 ))}
+                {kitRows.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">
+                      No pieces match “{kitSearch}”
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
+          </div>
+          <div className="px-5 pb-4">
+            <Pagination page={safeKitPage} totalPages={kitPages} onPageChange={setKitPage} />
           </div>
         </div>
       )}
@@ -404,16 +516,15 @@ export default function ItemDetail() {
                 ))}
               </Select>
             )}
-            <button onClick={() => setExportFmt('csv')} className="btn-secondary text-xs">
-              <Download className="h-3.5 w-3.5" /> CSV
-            </button>
-            <button onClick={() => setExportFmt('pdf')} className="btn-secondary text-xs">
-              <FileText className="h-3.5 w-3.5" /> PDF
-            </button>
+            <ExportButton small title="Export history" withRange rangeLabel="Transaction date" onExport={handleExport} />
           </div>
         </div>
 
-        {txns.length === 0 ? (
+        {historyError ? (
+          <p className="px-5 py-10 text-center text-sm text-red-600">{historyError}</p>
+        ) : txns.length === 0 && historyLoading ? (
+          <RowsSkeleton rows={5} label="Loading history" />
+        ) : txns.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-slate-400">No transactions yet</p>
         ) : (
           <div className="overflow-x-auto">
@@ -480,14 +591,13 @@ export default function ItemDetail() {
             </table>
           </div>
         )}
+        {history.total > HISTORY_PAGE_SIZE && (
+          <div className="px-5 pb-4">
+            <Pagination page={historyPage} totalPages={historyPages} onPageChange={setHistoryPage} />
+          </div>
+        )}
       </div>
       <ItemFormModal open={isAdmin && editOpen} onClose={() => setEditOpen(false)} item={item} />
-      <ExportDialog
-        format={exportFmt}
-        title="History export"
-        onClose={() => setExportFmt(null)}
-        onConfirm={(from, to) => (exportFmt === 'csv' ? handleExportCSV(from, to) : handleExportPDF(from, to))}
-      />
     </div>
   )
 }

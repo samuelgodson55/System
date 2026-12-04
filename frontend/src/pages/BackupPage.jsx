@@ -14,6 +14,9 @@ import { useAuth } from '../context/AuthContext'
 import { useInventory } from '../context/InventoryContext'
 import { formatDateTime } from '../utils/format'
 import Modal from '../components/Modal'
+import { useConfirm } from '../components/ConfirmProvider'
+import { toast } from '../utils/toast'
+import { RowsSkeleton } from '../components/Skeleton'
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`
@@ -22,6 +25,7 @@ function formatBytes(bytes) {
 }
 
 export default function BackupPage() {
+  const confirm = useConfirm()
   const { user } = useAuth()
   const { refresh } = useInventory()
   const [backups, setBackups] = useState([])
@@ -137,9 +141,16 @@ export default function BackupPage() {
   }
 
   const handleDelete = async (filename) => {
-    if (!window.confirm(`Delete backup "${filename}"?`)) return
+    const ok = await confirm({
+      title: 'Delete this backup?',
+      message: `“${filename}” is removed permanently.`,
+      confirmLabel: 'Delete backup',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await api.deleteBackup(filename)
+      toast.success('Backup deleted.')
       await load()
     } catch (e) {
       setError(e.message)
@@ -200,7 +211,7 @@ export default function BackupPage() {
 
       <div className="card overflow-hidden">
         {loading && backups.length === 0 ? (
-          <p className="px-5 py-12 text-center text-sm text-slate-400">Loading…</p>
+          <RowsSkeleton rows={4} label="Loading backups" />
         ) : backups.length === 0 ? (
           <div className="flex flex-col items-center py-16">
             <Database className="mb-3 h-10 w-10 text-slate-300" />

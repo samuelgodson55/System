@@ -1,9 +1,11 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Package, Eye, EyeOff, KeyRound, CheckCircle2 } from 'lucide-react'
+import { Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { Package, Eye, EyeOff, KeyRound, CheckCircle2, Info } from 'lucide-react'
 import { api } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
 import { useBranding } from '../context/BrandingContext'
+import { safeInternalPath } from '../utils/navigation'
+import { usePageTitleSimple } from '../hooks/usePageTitleSimple'
 
 export default function Login() {
   const [username, setUsername] = useState('')
@@ -17,9 +19,17 @@ export default function Login() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [notice, setNotice] = useState('')
-  const { login } = useAuth()
+  const { user, login } = useAuth()
   const { companyName, siteLocation } = useBranding()
-  const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams] = useSearchParams()
+  usePageTitleSimple(mode === 'recover' ? 'Recover account' : 'Sign in')
+
+  // Where to go once signed in: the address the person was heading to (?next=), validated so a crafted
+  // link can never send them to another website. Defaults to the dashboard.
+  const destination = safeInternalPath(searchParams.get('next') || location.state?.from, '/')
+  const hasDestination = destination !== '/'
+  const reason = searchParams.get('reason')
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -27,11 +37,8 @@ export default function Login() {
     setLoading(true)
     const result = await login(username.trim(), password)
     setLoading(false)
-    if (result.success) {
-      navigate('/')
-    } else {
-      setError(result.error)
-    }
+    // on success `user` is set and the redirect below takes over
+    if (!result.success) setError(result.error)
   }
 
   const handleRecover = async (e) => {
@@ -66,6 +73,18 @@ export default function Login() {
     setError('')
     setNotice('')
   }
+
+  // already signed in (e.g. opened /login in a second tab or pressed Back after signing in): carry on to the destination
+  if (user) return <Navigate to={destination} replace />
+
+  const banner =
+    reason === 'expired'
+      ? 'Your session ended. Sign in again and you’ll go straight back to what you were doing.'
+      : location.state?.signedOut
+        ? 'You’ve been signed out.'
+        : hasDestination
+          ? 'Sign in to continue to the page you asked for.'
+          : ''
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-primary-900 p-4">
@@ -142,6 +161,11 @@ export default function Login() {
           </form>
         ) : (
         <form onSubmit={handleSubmit} className="card p-6 shadow-xl">
+          {banner && !notice && (
+            <div role="status" className="mb-4 flex items-start gap-2 rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-800">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" /> {banner}
+            </div>
+          )}
           {notice && (
             <div className="mb-4 flex items-start gap-2 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> {notice}
@@ -154,9 +178,12 @@ export default function Login() {
           )}
 
           <div className="mb-4">
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">Username</label>
+            <label htmlFor="login-username" className="mb-1.5 block text-sm font-medium text-slate-700">Username</label>
             <input
+              id="login-username"
               type="text"
+              autoComplete="username"
+              autoCapitalize="none"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="input"
@@ -167,9 +194,11 @@ export default function Login() {
           </div>
 
           <div className="mb-6">
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
+            <label htmlFor="login-password" className="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
             <div className="relative">
               <input
+                id="login-password"
+                autoComplete="current-password"
                 type={showPw ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -180,6 +209,7 @@ export default function Login() {
               <button
                 type="button"
                 onClick={() => setShowPw(!showPw)}
+                aria-label={showPw ? 'Hide password' : 'Show password'}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               >
                 {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

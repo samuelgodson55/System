@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useUrlParams, toPage, oneOf } from '../hooks/useUrlParams'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, Activity } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
@@ -7,6 +8,7 @@ import ActivityRow from '../components/ActivityRow'
 import EmptyState from '../components/EmptyState'
 import Pagination from '../components/Pagination'
 import ServerExportButtons from '../components/ServerExportButtons'
+import { RowsSkeleton } from '../components/Skeleton'
 
 const PAGE_SIZE = 20
 const TYPES = [
@@ -19,8 +21,10 @@ const TYPES = [
 /** Full, server-paginated transaction history (the "View all" of Dashboard → Recent Activity). */
 export default function ActivityPage() {
   const { items, getUnit } = useInventory()
-  const [type, setType] = useState('')
-  const [page, setPage] = useState(1)
+  const [urlState, setUrl] = useUrlParams({ type: '', page: '1' })
+  const type = oneOf(urlState.type, ['receive', 'issue', 'return'], '')
+  const page = toPage(urlState.page)
+  const setPage = (n) => setUrl({ page: n }, { replace: true })
   const [data, setData] = useState({ rows: [], total: 0 })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -67,8 +71,7 @@ export default function ActivityPage() {
           <select
             value={type}
             onChange={(e) => {
-              setType(e.target.value)
-              setPage(1)
+              setUrl({ type: e.target.value, page: 1 })
             }}
             className="input w-full sm:w-40"
           >
@@ -92,7 +95,7 @@ export default function ActivityPage() {
       <div className="card overflow-hidden">
         {data.rows.length === 0 ? (
           loading ? (
-            <p className="px-5 py-8 text-center text-sm text-slate-400">Loading…</p>
+            <RowsSkeleton rows={6} label="Loading activity" />
           ) : (
             <EmptyState icon={Activity} title="No activity found" description="Nothing has been recorded for this filter yet." />
           )

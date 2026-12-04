@@ -22,6 +22,10 @@ export default function SitesPage() {
   // { kind: 'create' | 'edit' | 'remove', site? }
   const [dialog, setDialog] = useState(null)
   const [form, setForm] = useState({ name: '', address: '', copyFrom: '' })
+  // what the dialog's form held when it opened: anything else typed is unsaved
+  const [baseline, setBaseline] = useState('')
+  useEffect(() => { setBaseline(JSON.stringify(form)) }, [dialog]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = !!dialog && dialog.kind !== 'remove' && JSON.stringify(form) !== baseline
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -213,6 +217,7 @@ export default function SitesPage() {
       <Modal
         open={!!dialog}
         onClose={close}
+        dirty={dirty}
         size="sm"
         title={{ create: 'Add site', edit: `Edit ${dialog?.site?.name || ''}`, remove: 'Delete site' }[dialog?.kind] || ''}
       >

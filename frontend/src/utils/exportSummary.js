@@ -29,9 +29,13 @@ export function inventoryOverview(items, { categoryCount } = {}) {
   ].filter(Boolean)
 }
 
-/** Daily Issues page: top-level issue lines for the day (piece lines belong to their kit). */
-export function dailyIssuesOverview(entries) {
+/**
+ * Daily Issues page: top-level issue lines for the day (piece lines belong to their kit).
+ * `returns` (optional) adds the figures for stock returned the same day; without it the overview is unchanged.
+ */
+export function dailyIssuesOverview(entries, returns = []) {
   const top = (entries || []).filter((e) => !e.parentTxnId)
+  const back = (returns || []).filter((e) => !e.parentTxnId)
   return [
     { label: 'Issue transactions', value: fmt(top.length) },
     { label: 'Different items', value: fmt(uniq(top.map((e) => e.itemSku || e.itemName)).size) },
@@ -39,6 +43,13 @@ export function dailyIssuesOverview(entries) {
     { label: 'Departments', value: fmt(uniq(top.map((e) => e.department)).size) },
     { label: 'Events', value: fmt(uniq(top.map((e) => e.eventName)).size) },
     { label: 'Issued by', value: fmt(uniq(top.map((e) => e.performedBy)).size) },
+    ...(back.length
+      ? [
+          { label: 'Return transactions', value: fmt(back.length) },
+          { label: 'Different items returned', value: fmt(uniq(back.map((e) => e.itemSku || e.itemName)).size) },
+          { label: 'Returned by', value: fmt(uniq(back.map((e) => e.recipient)).size) },
+        ]
+      : []),
   ]
 }
 

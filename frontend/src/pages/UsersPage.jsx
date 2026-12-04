@@ -85,6 +85,10 @@ export default function UsersPage() {
 
   // form state shared by the dialogs
   const [form, setForm] = useState({})
+  // what the dialog's form held when it opened: anything else typed is unsaved
+  const [baseline, setBaseline] = useState('')
+  useEffect(() => { setBaseline(JSON.stringify(form)) }, [dialog]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = !!dialog && dialog.kind !== 'remove' && JSON.stringify(form) !== baseline
   const [adminPassword, setAdminPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -306,6 +310,7 @@ export default function UsersPage() {
       <Modal
         open={!!dialog}
         onClose={close}
+        dirty={dirty}
         size="sm"
         title={
           { create: 'Add user', edit: `Edit ${dialog?.user?.username || ''}`, reset: 'Reset password', remove: 'Remove user' }[dialog?.kind] || ''

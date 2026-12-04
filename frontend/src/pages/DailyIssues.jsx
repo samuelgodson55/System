@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useUrlParams } from '../hooks/useUrlParams'
 import { Link } from 'react-router-dom'
 import { format, parseISO, addDays } from 'date-fns'
-import { CalendarDays, ChevronLeft, ChevronRight, ChevronDown, Download, FileText, SearchX } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight, ChevronDown, SearchX, Undo2 } from 'lucide-react'
 import { api } from '../utils/api'
-import { exportToCSV, exportToPDF } from '../utils/export'
+import { exportRowsToXLSX, exportToPDF, tableWriters } from '../utils/export'
+import ExportButton from '../components/ExportButton'
 import { dailyIssuesOverview } from '../utils/exportSummary'
+import { buildHighlights } from '../utils/highlight'
 import StatusBadge from '../components/StatusBadge'
 import EmptyState from '../components/EmptyState'
 import SearchBar from '../components/SearchBar'
 import Pagination from '../components/Pagination'
 import { filterBySearch, normaliseQuery, sumIfSameUnit } from '../utils/usageSearch'
+import { RowsSkeleton } from '../components/Skeleton'
 
 const ISSUES_PER_PAGE = 15
 const TOTALS_PER_PAGE = 10
@@ -37,10 +41,39 @@ function sourceLabel(e) {
   return e.source || '—'
 }
 
+// text a search is matched against (issue and return lines alike)
+const haystack = (e) =>
+  [e.itemName, e.itemSku, e.componentName, e.recipient, e.department, e.eventName, e.source, e.performedBy, e.notes]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+/**
+ * Issue lines and return lines of one day as one list for the exports, newest first.
+ * A whole-kit line stays directly above its pieces. Each item is { e, kind: 'issue' | 'return' }.
+ */
+function mergeIssuesAndReturns(issueLines, returnLines) {
+  const groups = []
+  for (const [list, kind] of [[issueLines, 'issue'], [returnLines, 'return']]) {
+    const parts = new Map()
+    for (const e of list) if (e.parentTxnId) parts.set(e.parentTxnId, [...(parts.get(e.parentTxnId) || []), e])
+    for (const e of list) {
+      if (!e.parentTxnId) groups.push({ time: Date.parse(e.createdAt) || 0, lines: [e, ...(parts.get(e.id) || [])].map((x) => ({ e: x, kind })) })
+    }
+  }
+  groups.sort((a, b) => b.time - a.time) // stable: lines made in the same instant keep their order
+  return groups.flatMap((g) => g.lines)
+}
+
 export default function DailyIssues() {
   const today = toISODate(new Date())
-  const [date, setDate] = useState(today)
+  // the day being viewed is in the address (?date=2026-03-14) so a day's issues can be linked to
+  const [urlState, setUrl] = useUrlParams({ date: '' })
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(urlState.date) && urlState.date <= today ? urlState.date : today
+  const setDate = (d) => setUrl({ date: d === today ? '' : d }, { replace: true })
   const [entries, setEntries] = useState([])
+  const [returns, setReturns] = useState([]) // stock returned on the same day (older servers send none)
+  const [returnsPage, setReturnsPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [openKits, setOpenKits] = useState(() => new Set())
@@ -59,10 +92,15 @@ export default function DailyIssues() {
     setError('')
     api
       .getDailyIssues(date, tz)
-      .then((res) => !cancelled && setEntries(res.entries || []))
+      .then((res) => {
+        if (cancelled) return
+        setEntries(res.entries || [])
+        setReturns(Array.isArray(res.returns) ? res.returns : [])
+      })
       .catch((e) => {
         if (cancelled) return
         setEntries([])
+        setReturns([])
         setError(e.message || 'Failed to load issues')
       })
       .finally(() => !cancelled && setLoading(false))
@@ -74,6 +112,7 @@ export default function DailyIssues() {
   useEffect(() => {
     setIssuesPage(1)
     setTotalsPage(1)
+    setReturnsPage(1)
   }, [date, search])
 
   // a new day or a new search term starts the totals list on its first page
@@ -163,6 +202,29 @@ export default function DailyIssues() {
   const currentTotalsPage = Math.min(totalsPage, totalsPages) // stays valid if the list shrinks
   const pagedTotals = visibleTotals.slice((currentTotalsPage - 1) * TOTALS_PER_PAGE, currentTotalsPage * TOTALS_PER_PAGE)
 
+  // Returns: same shape as issues; piece lines of a whole-kit return sit under their kit line
+  const returnsTop = useMemo(() => returns.filter((e) => !e.parentTxnId), [returns])
+  const returnParts = useMemo(() => {
+    const m = new Map()
+    for (const e of returns) if (e.parentTxnId) m.set(e.parentTxnId, [...(m.get(e.parentTxnId) || []), e])
+    return m
+  }, [returns])
+  const filteredReturnsTop = useMemo(() => {
+    if (!query) return returnsTop
+    return returnsTop.filter((e) => haystack(e).includes(query) || (returnParts.get(e.id) || []).some((p) => haystack(p).includes(query)))
+  }, [returnsTop, returnParts, query])
+  const filteredReturns = useMemo(() => {
+    if (!query) return returns
+    const ids = new Set(filteredReturnsTop.map((e) => e.id))
+    return returns.filter((e) => ids.has(e.parentTxnId || e.id))
+  }, [returns, filteredReturnsTop, query])
+  const returnsPages = Math.max(1, Math.ceil(filteredReturnsTop.length / ISSUES_PER_PAGE))
+  const currentReturnsPage = Math.min(returnsPage, returnsPages)
+  const pagedReturns = filteredReturnsTop.slice((currentReturnsPage - 1) * ISSUES_PER_PAGE, currentReturnsPage * ISSUES_PER_PAGE)
+
+  // issue lines and return lines together, for the exports (returns are highlighted in green)
+  const exportLines = useMemo(() => mergeIssuesAndReturns(filteredEntries, filteredReturns), [filteredEntries, filteredReturns])
+
   const recipientCount = useMemo(
     () => new Set(topLevel.map((e) => (e.recipient || '').trim().toLowerCase()).filter(Boolean)).size,
     [topLevel]
@@ -170,8 +232,9 @@ export default function DailyIssues() {
 
   const timeOf = (e) => format(parseISO(e.createdAt), 'HH:mm')
 
-  const handleExportCSV = () => {
-    const data = filteredEntries.map((e) => ({
+  // Excel and CSV share the same rows (as objects); `fmt` picks the writer
+  const handleExportTable = (fmt = 'csv') => {
+    const data = exportLines.map(({ e, kind }) => ({
       Date: date,
       Time: timeOf(e),
       SKU: e.itemSku,
@@ -185,28 +248,41 @@ export default function DailyIssues() {
       Event: e.eventName || '',
       'Issued By': e.performedBy || '',
       Notes: e.notes || '',
+      // added last so existing column positions are unchanged
+      Entry: kind === 'return' ? 'Return' : 'Issue',
     }))
-    exportToCSV(data, 'daily-issues', {
+    // Excel colours the returns (CSV has no colour, so it relies on the Entry column)
+    const entryCol = data.length ? Object.keys(data[0]).indexOf('Entry') : -1
+    const hl = buildHighlights(
+      exportLines,
+      (l) => (l.kind === 'return' ? { row: 'good', cells: entryCol >= 0 ? { [entryCol]: 'good' } : {} } : null),
+      { good: 'Returned to store' }
+    )
+    return tableWriters[fmt](data, 'daily-issues', {
       fromDate: date,
       toDate: date,
       prefiltered: true,
       title: 'Daily Issues',
-      summary: dailyIssuesOverview(filteredEntries),
+      summary: dailyIssuesOverview(filteredEntries, filteredReturns),
       filters: query ? [`Search: "${query}"`] : null,
+      highlights: hl,
     })
   }
 
-  const handleExportPDF = () => {
-    const headers = ['Time', 'SKU', 'Item', 'Qty', 'Recipient', 'Department', 'Event / Source', 'Issued By', 'Notes']
-    const rows = filteredEntries.map((e) =>
-      [timeOf(e), e.itemSku, `${e.parentTxnId ? '↳ ' : ''}${entryName(e)}`, qtyLabel(e), e.recipient, e.department, sourceLabel(e), e.performedBy, e.notes]
+  // The compact report layout, as a PDF or an Excel sheet
+  const handleExportReport = (fmt = 'pdf') => {
+    const headers = ['Time', 'SKU', 'Item', 'Qty', 'Recipient', 'Department', 'Event / Source', 'Issued / Returned By', 'Notes', 'Entry']
+    const rows = exportLines.map(({ e, kind }) =>
+      [timeOf(e), e.itemSku, `${e.parentTxnId ? '↳ ' : ''}${entryName(e)}`, qtyLabel(e), e.recipient, e.department, sourceLabel(e), e.performedBy, e.notes, kind === 'return' ? 'Return' : 'Issue']
     )
-    exportToPDF(`Daily Issues – ${format(parseISO(date), 'PPP')}`, headers, rows, 'daily-issues', {
+    const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
+    return write(`Daily Issues – ${format(parseISO(date), 'PPP')}`, headers, rows, 'daily-issues', {
       fromDate: date,
       toDate: date,
-      summary: dailyIssuesOverview(filteredEntries),
+      summary: dailyIssuesOverview(filteredEntries, filteredReturns),
       filters: query ? [`Search: "${query}"`] : null,
-      rowKinds: filteredEntries.map((e) => (e.parentTxnId ? 'child' : 'item')),
+      rowKinds: exportLines.map(({ e }) => (e.parentTxnId ? 'child' : 'item')),
+      highlights: buildHighlights(exportLines, (l) => (l.kind === 'return' ? { row: 'good', cells: { 9: 'good' } } : null), { good: 'Returned to store' }),
     })
   }
 
@@ -221,9 +297,9 @@ export default function DailyIssues() {
     { label: 'Issue entries', value: visibleTotals.reduce((t, r) => t + r.count, 0) },
   ]
 
-  const handleTotalsCSV = () => {
+  const handleTotalsTable = (fmt = 'csv') => {
     if (visibleTotals.length === 0) return
-    exportToCSV(
+    return tableWriters[fmt](
       visibleTotals.map((r) => ({
         Date: date,
         SKU: r.sku || '',
@@ -245,9 +321,10 @@ export default function DailyIssues() {
     )
   }
 
-  const handleTotalsPDF = () => {
+  const handleTotalsReport = (fmt = 'pdf') => {
     if (visibleTotals.length === 0) return
-    exportToPDF(
+    const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
+    return write(
       `Items Used – ${format(parseISO(date), 'PPP')}`,
       ['SKU', 'Item', 'Type', 'Entries', 'Total issued', 'Unit'],
       visibleTotals.map((r) => [r.sku || '', r.name, r.itemType, r.count, r.total, r.unit || '']),
@@ -261,6 +338,9 @@ export default function DailyIssues() {
     )
   }
 
+  const handleExport = (fmt) => (fmt === 'csv' ? handleExportTable('csv') : handleExportReport(fmt))
+  const handleTotalsExport = (fmt) => (fmt === 'csv' ? handleTotalsTable('csv') : handleTotalsReport(fmt))
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -271,12 +351,7 @@ export default function DailyIssues() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={handleExportCSV} className="btn-secondary" disabled={!filteredEntries.length}>
-            <Download className="h-4 w-4" /> CSV
-          </button>
-          <button onClick={handleExportPDF} className="btn-secondary" disabled={!filteredEntries.length}>
-            <FileText className="h-4 w-4" /> PDF
-          </button>
+          <ExportButton title="Export daily issues" disabled={!exportLines.length} onExport={handleExport} />
         </div>
       </div>
 
@@ -318,7 +393,7 @@ export default function DailyIssues() {
         )}
       </div>
 
-      {entries.length > 0 && (
+      {(entries.length > 0 || returns.length > 0) && (
         <SearchBar
           value={search}
           onChange={setSearch}
@@ -333,24 +408,28 @@ export default function DailyIssues() {
       )}
 
       {/* Summary */}
-      <div className="grid grid-cols-3 gap-3">
+      <div className={`grid gap-3 ${returnsTop.length > 0 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
         {[
           ['Issue entries', topLevel.length],
           ['Different items', byItem.length],
           ['Recipients', recipientCount],
-        ].map(([label, value]) => (
-          <div key={label} className="card px-4 py-3">
-            <p className="text-xs uppercase text-slate-500">{label}</p>
-            <p className="text-2xl font-semibold tabular-nums text-slate-900">{loading ? '…' : value}</p>
+          ...(returnsTop.length > 0 ? [['Returned', returnsTop.length, true]] : []),
+        ].map(([label, value, returned]) => (
+          <div
+            key={label}
+            className={`card px-4 py-3 ${returned ? 'border-l-4 border-l-green-500 bg-green-50' : ''}`}
+          >
+            <p className={`text-xs uppercase ${returned ? 'text-green-700' : 'text-slate-500'}`}>{label}</p>
+            <p className={`text-2xl font-semibold tabular-nums ${returned ? 'text-green-800' : 'text-slate-900'}`}>
+              {loading ? '…' : value}
+            </p>
           </div>
         ))}
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-12">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent" />
-        </div>
-      ) : entries.length === 0 ? (
+        <div className="card overflow-hidden"><RowsSkeleton rows={6} label="Loading issues" /></div>
+      ) : entries.length === 0 && returns.length === 0 ? (
         <div className="card">
           <EmptyState
             icon={CalendarDays}
@@ -359,7 +438,16 @@ export default function DailyIssues() {
           />
         </div>
       ) : (
-        filteredTop.length === 0 ? (
+        <>
+        {entries.length === 0 ? (
+        <div className="card">
+          <EmptyState
+            icon={CalendarDays}
+            title="Nothing issued on this day"
+            description="Only returns were recorded – they are listed below."
+          />
+        </div>
+        ) : filteredTop.length === 0 ? (
         <div className="card">
           <EmptyState
             icon={CalendarDays}
@@ -373,24 +461,12 @@ export default function DailyIssues() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
               <h2 className="text-sm font-semibold text-slate-700">Totals by item</h2>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleTotalsCSV}
+                <ExportButton
+                  small
+                  title="Export items used"
                   disabled={visibleTotals.length === 0}
-                  className="btn-secondary text-xs"
-                  title="Export the items used on this day as CSV"
-                >
-                  <Download className="h-3.5 w-3.5" /> CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTotalsPDF}
-                  disabled={visibleTotals.length === 0}
-                  className="btn-secondary text-xs"
-                  title="Export the items used on this day as PDF"
-                >
-                  <FileText className="h-3.5 w-3.5" /> PDF
-                </button>
+                  onExport={handleTotalsExport}
+                />
               </div>
             </div>
             <div className="space-y-2 border-b border-slate-100 px-4 py-3">
@@ -541,7 +617,92 @@ export default function DailyIssues() {
             )}
           </div>
         </>
-      )
+      )}
+        {returnsTop.length > 0 && (
+          <div className="card overflow-hidden border-l-4 border-l-green-500">
+            <h2 className="flex items-center gap-2 border-b border-green-200 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+              <Undo2 className="h-4 w-4" aria-hidden="true" />
+              Returned to store
+              <span className="font-normal text-green-700">
+                ({query ? `${filteredReturnsTop.length} of ${returnsTop.length}` : returnsTop.length})
+              </span>
+            </h2>
+            {filteredReturnsTop.length === 0 ? (
+              <p className="px-4 py-6 text-center text-sm text-slate-400">No returns match this search.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-green-100 bg-green-50/60 text-xs uppercase text-green-800">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Time</th>
+                      <th className="px-4 py-3 font-medium">Item</th>
+                      <th className="px-4 py-3 font-medium text-right">Qty</th>
+                      <th className="px-4 py-3 font-medium">Returned by</th>
+                      <th className="px-4 py-3 font-medium">Department</th>
+                      <th className="px-4 py-3 font-medium">Event / Source</th>
+                      <th className="px-4 py-3 font-medium">Recorded by</th>
+                      <th className="px-4 py-3 font-medium">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-green-100">
+                    {pagedReturns.flatMap((e) => {
+                      const parts = returnParts.get(e.id) || []
+                      const open = openKits.has(e.id)
+                      const row = (x, child) => (
+                        <tr key={x.id} className={child ? 'bg-green-50/40 text-slate-600' : 'bg-green-50/70 hover:bg-green-50'}>
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">{child ? '' : timeOf(x)}</td>
+                          <td className={`px-4 ${child ? 'py-1.5 pl-10' : 'py-3'}`}>
+                            {child ? (
+                              <span><span className="mr-1 text-slate-300">↳</span>{x.componentName}</span>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                {parts.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleKit(x.id)}
+                                    className="-ml-1 rounded p-0.5 text-slate-400 hover:bg-green-100"
+                                    aria-expanded={open}
+                                    title={open ? 'Hide pieces' : 'Show every piece returned with it'}
+                                  >
+                                    {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                                  </button>
+                                )}
+                                <div>
+                                  <Link to={`/inventory/${x.itemId}`} className="font-medium text-primary-600 hover:underline">
+                                    {entryName(x)}
+                                  </Link>
+                                  <div className="font-mono text-xs text-slate-400">
+                                    {x.itemSku}
+                                    {parts.length > 0 && ` · whole kit, ${parts.length} pieces`}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-semibold text-green-800'}`}>
+                            {qtyLabel(x)}
+                          </td>
+                          <td className="px-4 py-3">{child ? '' : x.recipient || '—'}</td>
+                          <td className="px-4 py-3 text-slate-600">{child ? '' : x.department || '—'}</td>
+                          <td className="px-4 py-3 text-slate-600">{child ? '' : sourceLabel(x)}</td>
+                          <td className="px-4 py-3 text-slate-500">{child ? '' : x.performedBy || '—'}</td>
+                          <td className="px-4 py-3 text-slate-500">{child ? '' : x.notes || '—'}</td>
+                        </tr>
+                      )
+                      return [row(e, false), ...(open ? parts.map((p) => row(p, true)) : [])]
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {returnsPages > 1 && (
+              <div className="px-4 pb-4">
+                <Pagination page={currentReturnsPage} totalPages={returnsPages} onPageChange={setReturnsPage} />
+              </div>
+            )}
+          </div>
+        )}
+        </>
       )}
     </div>
   )

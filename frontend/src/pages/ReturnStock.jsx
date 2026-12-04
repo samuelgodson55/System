@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react'
+import { useUrlParams } from '../hooks/useUrlParams'
 import { useNavigate } from 'react-router-dom'
 import { CheckCircle, ArrowUpFromLine, X } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
@@ -88,7 +89,9 @@ export default function ReturnStock() {
   const { items } = useInventory()
   const navigate = useNavigate()
 
-  const [tab, setTab] = useState('out')
+  const [urlState, setUrl] = useUrlParams({ tab: 'out' })
+  const tab = TABS.some((t) => t.id === urlState.tab) ? urlState.tab : 'out'
+  const setTab = (id) => setUrl({ tab: id })
   const [active, setActive] = useState(null) // { item, balance }
   const [bulk, setBulk] = useState(null) // a person's group (return everything)
   const [success, setSuccess] = useState(null)
@@ -117,7 +120,9 @@ export default function ReturnStock() {
   const openBalance = ({ item, balance }) => { setNotice(''); setActive({ item, balance }) }
 
   const finish = async (banner) => {
-    setSuccess(banner)
+    // a plain return is confirmed by the notice with "Undo"; the banner stays for kits / batches and for
+    // the "issue something else" shortcut after a consumable comes back
+    setSuccess(banner.kind === 'simple' && !banner.exchange ? null : banner)
     setActive(null)
     setBulk(null)
     reload()
@@ -183,6 +188,7 @@ export default function ReturnStock() {
             item={active.item}
             balance={active.balance}
             onCancel={() => setActive(null)}
+            onUndone={() => { setSuccess(null); reload() }}
             onDone={(r) =>
               finish({
                 kind: 'simple',

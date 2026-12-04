@@ -30,7 +30,33 @@
   .card {
     @apply rounded-xl border border-slate-200 bg-white shadow-sm;
   }
+  /* inline validation: red = must be fixed, amber = allowed but worth a second look */
+  .input-error {
+    @apply border-red-400 bg-red-50/40 focus:border-red-500 focus:ring-red-500;
+  }
+  .input-warning {
+    @apply border-amber-400 focus:border-amber-500 focus:ring-amber-500;
+  }
   .badge {
     @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
   }
+}
+
+
+/* ---- notices (Toaster) ---- */
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(0.5rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes toast-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.toast-in { animation: toast-in 160ms ease-out; }
+.toast-bar { animation-name: toast-bar; animation-timing-function: linear; animation-fill-mode: forwards; }
+
+/* people who ask their system for less motion get no sliding / shrinking bars / pulsing placeholders */
+@media (prefers-reduced-motion: reduce) {
+  .toast-in { animation: none; }
+  .toast-bar { display: none; }
 }

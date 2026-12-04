@@ -19,6 +19,7 @@ import ServerExportButtons from '../components/ServerExportButtons'
 import { useFaultSummary } from '../utils/faults'
 import { useAuth } from '../context/AuthContext'
 import { useSite } from '../context/SiteContext'
+import { Skeleton } from '../components/Skeleton'
 import SitesOverview from '../components/SitesOverview'
 
 // rows visible per section on the dashboard
@@ -124,7 +125,7 @@ export default function Dashboard() {
               <s.icon className="h-6 w-6 text-white" />
             </div>
             <div>
-              <p className="text-2xl font-bold text-slate-900">{s.value}</p>
+              {stats ? <p className="text-2xl font-bold text-slate-900">{s.value}</p> : <Skeleton className="my-1 h-7 w-16" />}
               <p className="text-sm text-slate-500">{s.label}</p>
             </div>
           </div>

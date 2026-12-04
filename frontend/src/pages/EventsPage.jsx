@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Plus, Pencil, Trash2, Calendar, Eye } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
@@ -8,6 +8,9 @@ import StatusBadge from '../components/StatusBadge'
 import EmptyState from '../components/EmptyState'
 import { formatDate } from '../utils/format'
 import ServerExportButtons from '../components/ServerExportButtons'
+import { enterFlow } from '../hooks/useEnterFlow'
+import { useConfirm } from '../components/ConfirmProvider'
+import { toast } from '../utils/toast'
 
 const emptyForm = {
   name: '',
@@ -21,6 +24,7 @@ const emptyForm = {
 const statuses = ['upcoming', 'active', 'completed']
 
 export default function EventsPage() {
+  const confirm = useConfirm()
   const { events, addEvent, updateEvent, deleteEvent } = useInventory()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin' // editing / deleting events is admin-only (the server enforces it too)
@@ -29,6 +33,9 @@ export default function EventsPage() {
   const [form, setForm] = useState(emptyForm)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [baseline, setBaseline] = useState('')
+  useEffect(() => { if (modalOpen) setBaseline(JSON.stringify(form)) }, [modalOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = modalOpen && JSON.stringify(form) !== baseline
 
   const openCreate = () => {
     setEditing(null)
@@ -62,15 +69,26 @@ export default function EventsPage() {
     }
     setSaving(true)
     setFormError('')
+    // Editing is instant: the dialog closes and the list already shows the new values while the change is
+    // sent. If the server refuses, the values are put back and the dialog reopens with what was typed.
+    // (A NEW event waits for the server, which gives it its id.)
+    const submitted = form
+    const target = editing
+    if (target) setModalOpen(false)
     try {
-      if (editing) {
-        await updateEvent(editing.id, form)
+      if (target) {
+        await updateEvent(target.id, submitted)
       } else {
-        await addEvent(form)
+        await addEvent(submitted)
+        setModalOpen(false)
       }
-      setModalOpen(false)
     } catch (err) {
       setFormError(err.message || 'Could not save the event')
+      if (target) {
+        setEditing(target)
+        setForm(submitted)
+        setModalOpen(true)
+      }
     } finally {
       setSaving(false)
     }
@@ -78,12 +96,19 @@ export default function EventsPage() {
 
   const handleDelete = async (id) => {
     if (!isAdmin) return
-    if (window.confirm('Delete this event?')) {
-      try {
-        await deleteEvent(id)
-      } catch (err) {
-        alert(err.message || 'Could not delete the event')
-      }
+    const target = events.find((e) => e.id === id)
+    const ok = await confirm({
+      title: target ? `Delete “${target.name}”?` : 'Delete this event?',
+      message: 'The event is removed. Stock already issued to it stays in the history.',
+      confirmLabel: 'Delete event',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      await deleteEvent(id)
+      toast.success(target ? `Deleted “${target.name}”.` : 'Event deleted.')
+    } catch (err) {
+      toast.error(`Could not delete the event: ${err.message || 'the server refused it'}`)
     }
   }
 
@@ -127,7 +152,7 @@ export default function EventsPage() {
                   <Calendar className="h-5 w-5 text-primary-500" />
                   <StatusBadge status={evt.status}>{evt.status}</StatusBadge>
                 </div>
-                <h3 className="font-semibold">{evt.name}</h3>
+                <h3 className="font-semibold"><Link to={`/events/${evt.id}`} className="hover:text-primary-700 hover:underline">{evt.name}</Link></h3>
                 <p className="mt-1 flex-1 text-sm text-slate-500">{evt.description}</p>
                 <div className="mt-3 space-y-1 text-xs text-slate-400">
                   <p>📍 {evt.location}</p>
@@ -167,9 +192,11 @@ export default function EventsPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
+        dirty={dirty}
+        busy={saving}
         title={editing ? 'Edit Event' : 'Add Event'}
       >
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} onKeyDown={enterFlow} className="space-y-4">
           {formError && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</div>}
           <div>
             <label className="mb-1 block text-sm font-medium">Name</label>

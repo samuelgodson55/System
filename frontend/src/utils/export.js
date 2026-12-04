@@ -1,4 +1,7 @@
+import { toast } from './toast'
 import { getBrandingSnapshot } from './branding'
+import { buildXlsx } from './xlsx'
+import { TONES, isTone } from './highlight'
 import { format, parseISO, isWithinInterval, startOfDay, endOfDay } from 'date-fns'
 
 /**
@@ -79,7 +82,7 @@ export function exportToCSV(data, filename, options = {}) {
   }
 
   if (!rows || rows.length === 0) {
-    alert('No data to export for the selected date range')
+    toast.info('There is nothing to export for the selected date range.')
     return
   }
 
@@ -133,10 +136,106 @@ export function exportToCSV(data, filename, options = {}) {
   downloadBlob(blob, `${safeFileName(filename)}${rangeSuffix}.csv`)
 }
 
+/**
+ * Build and save an Excel workbook (.xlsx) from a header row and rows of values.
+ *  - sheet 1 "Data": the table only (frozen header, filter buttons) so it can be sorted / pivoted straight away
+ *  - sheet 2 "Report info": company, site, filters, date range and the report overview
+ * Numbers stay numbers; text is stored as text (never run as a formula).
+ */
+async function saveXlsx({ title, headers, rows, filename, fromDate, toDate, summary, filters, rowKinds, highlights }) {
+  const { companyName, siteLocation } = getBrandingSnapshot()
+  const dataRows = [{ style: 'header', cells: headers }]
+  rows.forEach((r, i) => {
+    const kind = rowKinds?.[i]
+    const rowTone = highlights?.rows?.[i]
+    const cellTones = highlights?.cells?.[i]
+    dataRows.push({
+      style: isTone(rowTone) ? `row-${rowTone}` : kind === 'group' ? 'group' : kind === 'child' ? 'child' : 'body',
+      // a coloured cell carries its own style; every other cell follows the row
+      cells: headers.map((_, c) => (cellTones && isTone(cellTones[c]) ? { v: r[c], style: cellTones[c] } : r[c])),
+    })
+  })
+
+  const info = [{ style: 'title', cells: [title || 'Export'] }, { cells: [] }]
+  const pair = (label, value) => info.push({ cells: [{ v: label, style: 'label' }, { v: value, style: 'value' }] })
+  if (companyName) pair('Company', companyName)
+  if (siteLocation) pair('Site', siteLocation)
+  if (title) pair('Report', title)
+  pair('Export generated', format(new Date(), 'PPpp'))
+  if (fromDate || toDate) pair('Date range', `${fromDate || '…'} to ${toDate || '…'}`)
+  const filterText = describeFilterList(filters)
+  if (filterText) pair('Filters applied', filterText)
+  pair('Rows in file', rows.length)
+  const overview = cleanSummary(summary)
+  if (overview.length) {
+    info.push({ cells: [] })
+    info.push({ style: 'label', cells: ['Report overview'] })
+    overview.forEach((s) => pair(s.label, s.value))
+  }
+  const legend = (highlights?.legend || []).filter((l) => isTone(l.tone))
+  if (legend.length) {
+    info.push({ cells: [] })
+    info.push({ style: 'label', cells: ['Colour key'] })
+    legend.forEach((l) => info.push({ cells: [{ v: TONES[l.tone].name, style: l.tone }, { v: l.label, style: 'value' }] }))
+  }
+
+  const blob = await buildXlsx({
+    title: title || filename,
+    creator: companyName,
+    sheets: [
+      { name: title ? String(title).slice(0, 31) : 'Data', rows: dataRows, freezeHeader: true, autoFilter: true },
+      { name: 'Report info', rows: info, columns: [24, 70], showGridLines: false },
+    ],
+  })
+  const rangeSuffix =
+    fromDate || toDate ? `_${fromDate || 'start'}_${toDate || 'end'}` : `_${format(new Date(), 'yyyy-MM-dd')}`
+  downloadBlob(blob, `${safeFileName(filename)}${rangeSuffix}.xlsx`)
+  return true
+}
+
+/** Excel twin of exportToCSV (async: resolves true once the download has started): same arguments (rows as objects), same options, same file naming. */
+export async function exportToXLSX(data, filename, options = {}) {
+  const { fromDate, toDate, dateKey = 'Date', prefiltered = false, title, summary, filters, highlights } = options
+  let rows = data
+  if ((fromDate || toDate) && !prefiltered) rows = filterByDateRange(data, dateKey, fromDate, toDate)
+  if (!rows || rows.length === 0) {
+    toast.info('There is nothing to export for the selected date range.')
+    return false
+  }
+  const headers = Object.keys(rows[0])
+  try {
+    return await saveXlsx({
+      title, headers, rows: rows.map((r) => headers.map((h) => r[h])), filename, fromDate, toDate, summary, filters,
+      // highlights are matched to rows by position, so they only apply when no date filtering removed rows
+      highlights: rows === data ? highlights : undefined,
+    })
+  } catch (err) {
+    console.error('Excel export failed', err)
+    toast.error('Could not create the Excel file. Please try again, or use CSV.')
+    return false
+  }
+}
+
+/** Excel twin of exportToPDF: same arguments (header labels + rows as arrays), same options. */
+export async function exportRowsToXLSX(title, headers, rows, filename, options = {}) {
+  const { fromDate, toDate, summary, filters, rowKinds, highlights } = options
+  try {
+    return await saveXlsx({ title, headers, rows, filename, fromDate, toDate, summary, filters, rowKinds, highlights })
+  } catch (err) {
+    console.error('Excel export failed', err)
+    toast.error('Could not create the Excel file. Please try again, or use CSV.')
+    return false
+  }
+}
+
+/** The two "table file" writers that take rows as objects, keyed by the format chosen in the export dialog. */
+export const tableWriters = { csv: exportToCSV, xlsx: exportToXLSX }
+
 // The built-in PDF fonts only cover Western (WinAnsi) text; swap the few common symbols outside it
 const pdfText = (v) =>
   String(v ?? '')
     .replace(/\u2192/g, ' to ')
+    .replace(/\u21B3/g, '-') // the kit-piece arrow is outside the PDF font
     .replace(/\u20A6/g, 'NGN ')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
@@ -257,13 +356,39 @@ function drawOverview(doc, items, { x, y, width }) {
   return y + used + 4
 }
 
+/** "Colour key": a small swatch and meaning for each highlight colour used. Returns the y to continue from. */
+function drawLegend(doc, legend, { x, y, width }) {
+  const items = (legend || []).filter((l) => l && isTone(l.tone) && l.label)
+  if (!items.length) return y
+  doc.setFont('helvetica', 'bold').setFontSize(8).setTextColor(30, 41, 59)
+  doc.text('Colour key:', x, y + 8)
+  let cx = x + doc.getTextWidth('Colour key:') + 8
+  let cy = y
+  doc.setFont('helvetica', 'normal').setFontSize(8)
+  for (const l of items) {
+    const label = pdfText(l.label)
+    const w = 12 + doc.getTextWidth(label) + 14
+    if (cx + w > x + width && cx > x + 60) {
+      cx = x
+      cy += 14
+    }
+    const t = TONES[l.tone]
+    doc.setFillColor(...t.pdfFill).setDrawColor(...t.pdfText).setLineWidth(0.5)
+    doc.rect(cx, cy + 1, 9, 9, 'FD')
+    doc.setTextColor(51, 65, 85)
+    doc.text(label, cx + 13, cy + 8)
+    cx += w
+  }
+  return cy + 16
+}
+
 /**
  * Build a real PDF and save it as a file (no print dialog, no popup window).
  * The PDF library is loaded on demand so it does not add to the app's initial download.
  * Resolves true when the download was started. Failures are reported with an alert.
  */
 export async function exportToPDF(title, headers, rows, filename, options = {}) {
-  const { fromDate, toDate, summary, filters, rowKinds } = options
+  const { fromDate, toDate, summary, filters, rowKinds, highlights } = options
   try {
     const [pdfLib, tableLib] = await Promise.all([import('jspdf'), import('jspdf-autotable')])
     const jsPDF = pdfLib.jsPDF || pdfLib.default?.jsPDF || pdfLib.default
@@ -311,6 +436,8 @@ export async function exportToPDF(title, headers, rows, filename, options = {}) 
     }
     y = drawOverview(doc, cleanSummary(summary), { x: margin, y: y + 6, width: pageW - margin * 2 })
 
+    if (highlights?.legend?.length) y = drawLegend(doc, highlights.legend, { x: margin, y: y + 2, width: pageW - margin * 2 })
+
     const head = headers.map(pdfText)
     const body = rows.map((r) => head.map((_, c) => pdfCell(r[c])))
     const pad = 4
@@ -342,13 +469,25 @@ export async function exportToPDF(title, headers, rows, filename, options = {}) 
       rowPageBreak: 'avoid',
       // kits (group rows) stand out; the pieces under them read as secondary
       didParseCell: (d) => {
-        if (d.section !== 'body' || !rowKinds) return
-        const kind = rowKinds[d.row.index]
+        if (d.section !== 'body') return
+        const kind = rowKinds?.[d.row.index]
         if (kind === 'group') {
           d.cell.styles.fontStyle = 'bold'
           d.cell.styles.fillColor = [248, 250, 252]
         } else if (kind === 'child') {
           d.cell.styles.textColor = [71, 85, 105]
+        }
+        // highlights: a whole row, then single cells on top (a cell colour wins over the row colour)
+        const rowTone = highlights?.rows?.[d.row.index]
+        if (isTone(rowTone)) {
+          d.cell.styles.fillColor = TONES[rowTone].pdfFill
+          d.cell.styles.textColor = TONES[rowTone].pdfText
+        }
+        const cellTone = highlights?.cells?.[d.row.index]?.[d.column.index]
+        if (isTone(cellTone)) {
+          d.cell.styles.fillColor = TONES[cellTone].pdfFill
+          d.cell.styles.textColor = TONES[cellTone].pdfText
+          d.cell.styles.fontStyle = 'bold'
         }
       },
     })
@@ -366,7 +505,7 @@ export async function exportToPDF(title, headers, rows, filename, options = {}) 
     return true
   } catch (err) {
     console.error('PDF export failed', err)
-    alert('Could not create the PDF. Please try again, or use CSV.')
+    toast.error('Could not create the PDF. Please try again, or use CSV.')
     return false
   }
 }

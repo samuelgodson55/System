@@ -1,13 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Plus, Pencil, Trash2, Ruler } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import Modal from '../components/Modal'
 import EmptyState from '../components/EmptyState'
 import ServerExportButtons from '../components/ServerExportButtons'
+import { useConfirm } from '../components/ConfirmProvider'
+import { toast } from '../utils/toast'
 
 const emptyForm = { name: '', abbreviation: '', conversionFactor: 1, isBase: false }
 
 export default function UnitsPage() {
+  const confirm = useConfirm()
   const { units, addUnit, updateUnit, deleteUnit } = useInventory()
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState(null)
@@ -31,6 +34,9 @@ export default function UnitsPage() {
   }
 
   const [saving, setSaving] = useState(false)
+  const [baseline, setBaseline] = useState('')
+  useEffect(() => { if (modalOpen) setBaseline(JSON.stringify(form)) }, [modalOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = modalOpen && JSON.stringify(form) !== baseline
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -40,15 +46,24 @@ export default function UnitsPage() {
       ...form,
       conversionFactor: Number(form.conversionFactor),
     }
+    // Editing is instant (dialog closes, list already updated); a refusal restores the old values and
+    // reopens the dialog with what was typed. A NEW unit waits for the server, which gives it its id.
+    const target = editing
+    if (target) setModalOpen(false)
     try {
-      if (editing) {
-        await updateUnit(editing.id, payload)
+      if (target) {
+        await updateUnit(target.id, payload)
       } else {
         await addUnit(payload)
+        setModalOpen(false)
       }
-      setModalOpen(false)
     } catch (err) {
-      alert(err.message || 'Could not save the unit')
+      if (target) {
+        setEditing(target)
+        setForm(payload)
+        setModalOpen(true)
+      }
+      toast.error(err.message || 'Could not save the unit')
     } finally {
       setSaving(false)
     }
@@ -56,16 +71,23 @@ export default function UnitsPage() {
 
   const handleDelete = async (id) => {
     const unit = units.find((u) => u.id === id)
-    if (unit?.isBase) {
-      alert('Cannot delete the base unit (Piece).')
+    if (!unit) return
+    if (unit.isBase) {
+      toast.error('The base unit (Piece) cannot be deleted.')
       return
     }
-    if (window.confirm(`Delete unit "${unit.name}"?`)) {
-      try {
-        await deleteUnit(id)
-      } catch (err) {
-        alert(err.message || 'Could not delete the unit')
-      }
+    const ok = await confirm({
+      title: `Delete the unit “${unit.name}”?`,
+      message: 'It is also removed from every item that offered it.',
+      confirmLabel: 'Delete unit',
+      tone: 'danger',
+    })
+    if (!ok) return
+    try {
+      await deleteUnit(id)
+      toast.success(`Deleted the unit “${unit.name}”.`)
+    } catch (err) {
+      toast.error(`Could not delete the unit: ${err.message || 'the server refused it'}`)
     }
   }
 
@@ -162,6 +184,8 @@ export default function UnitsPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
+        dirty={dirty}
+        busy={saving}
         title={editing ? 'Edit Unit' : 'Add Unit'}
       >
         <form onSubmit={handleSubmit} className="space-y-4">

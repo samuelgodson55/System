@@ -1,5 +1,16 @@
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
+// A rejected login token ends the session. The app (AuthContext) listens for this event, signs out in place
+// and the router sends the person to the login page WITH the address they were on, so after signing in they
+// continue where they were. (A hard page reload used to throw that address - and any unsaved work - away.)
+export const SESSION_EXPIRED_EVENT = 'inventory:session-expired'
+function expireSession() {
+  const had = !!localStorage.getItem('inventory_token')
+  localStorage.removeItem('inventory_token')
+  localStorage.removeItem('inventory_user')
+  if (had) window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT))
+}
+
 function getToken() {
   return localStorage.getItem('inventory_token')
 }
@@ -59,11 +70,7 @@ async function request(path, options = {}) {
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     // Session expired / token rejected: sign out instead of failing every request
-    if (res.status === 401 && !path.startsWith('/auth/login')) {
-      localStorage.removeItem('inventory_token')
-      localStorage.removeItem('inventory_user')
-      if (!window.location.pathname.endsWith('/login')) window.location.assign('/login')
-    }
+    if (res.status === 401 && !path.startsWith('/auth/login')) expireSession()
     const err = new Error(data.error || res.statusText || 'Request failed')
     err.status = res.status
     // machine-readable details (e.g. code 'RECIPIENT_EXISTS' + the existing record) for callers that offer a merge
@@ -94,11 +101,7 @@ const browserTz = () => {
 async function fetchFile(path) {
   const res = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `Bearer ${getToken()}`, ...siteHeader() } })
   if (!res.ok) {
-    if (res.status === 401) {
-      localStorage.removeItem('inventory_token')
-      localStorage.removeItem('inventory_user')
-      if (!window.location.pathname.endsWith('/login')) window.location.assign('/login')
-    }
+    if (res.status === 401) expireSession()
     const data = await res.json().catch(() => ({}))
     throw new Error(data.error || 'Export failed')
   }
@@ -156,6 +159,8 @@ export const api = {
   getRecipients: () => request('/recipients'),
   getRecipientUsage: (id) => request(`/recipients/${id}/usage`),
   getRecipientConflicts: () => request('/recipients/conflicts'),
+  getDepartments: () => request('/recipients/departments'),
+  renameDepartment: (data) => request('/recipients/departments/rename', { method: 'POST', body: JSON.stringify(data) }),
   updateRecipient: (id, data) => request(`/recipients/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   getItem: (id) => request(`/items/${id}`),
   createItem: (data) => request('/items', { method: 'POST', body: JSON.stringify(data) }),
@@ -202,6 +207,8 @@ export const api = {
   createTransaction: (data) =>
     request('/transactions', { method: 'POST', body: JSON.stringify(data) }),
   deleteTransaction: (id) => request(`/transactions/${id}`, { method: 'DELETE' }),
+  // "Undo" on the notice after a save: takes back the ledger lines that save wrote (see services/undo.js)
+  undoTransactions: (ids) => request('/transactions/undo', { method: 'POST', body: JSON.stringify({ ids }) }),
 
   listBackups: () => request('/backups'),
   createBackup: () => request('/backups', { method: 'POST' }),
@@ -246,11 +253,7 @@ export const api = {
         } catch {
           /* not JSON: an error page from a proxy / firewall rather than from the API */
         }
-        if (xhr.status === 401 && data) {
-          localStorage.removeItem('inventory_token')
-          localStorage.removeItem('inventory_user')
-          window.location.assign('/login')
-        }
+        if (xhr.status === 401 && data) expireSession()
         if (xhr.status >= 200 && xhr.status < 300) return resolve(data || {})
         if (!data?.error) {
           return reject(
