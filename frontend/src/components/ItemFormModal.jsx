@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import Modal from './Modal'
@@ -8,6 +8,12 @@ import CategorySelect from './CategorySelect'
 import CategoryManagerModal from './CategoryManagerModal'
 import { baseAbbr, suggestPerBase } from '../utils/units'
 import Select from './Select'
+import { enterFlow } from '../hooks/useEnterFlow'
+import Field from './Field'
+import { useFormErrors } from '../hooks/useFormErrors'
+import { useCloseGuard } from '../hooks/useCloseGuard'
+import { toast } from '../utils/toast'
+import { AlertCircle } from 'lucide-react'
 
 const emptyForm = {
   sku: '',
@@ -95,15 +101,20 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
   // Staff can add items but not edit existing ones (the server enforces this as well)
   const blocked = !!item && !isAdmin
   const [form, setForm] = useState(() => buildForm(item, units))
-  const [formError, setFormError] = useState('')
+  const baseline = useRef(JSON.stringify(form)) // what the dialog opened with: anything else typed is unsaved
+  const { errors, formRef, fail, clear } = useFormErrors()
+  const [formError, setFormError] = useState('') // a refusal from the server
   const [saving, setSaving] = useState(false)
   const [managingCategories, setManagingCategories] = useState(false)
 
   // Start from fresh values every time the dialog is opened
   useEffect(() => {
     if (open) {
-      setForm(buildForm(item, units))
+      const fresh = buildForm(item, units)
+      baseline.current = JSON.stringify(fresh)
+      setForm(fresh)
       setFormError('')
+      clear()
       setManagingCategories(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -114,6 +125,21 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
     if (blocked) return
     setFormError('')
     const isKit = form.itemType === 'kit'
+    const hasListedPieces = isKit && form.components.some((c) => c.name.trim())
+    const problems = {}
+    if (editing && !form.sku.trim()) problems.sku = 'Enter the SKU'
+    if (!form.name.trim()) problems.name = 'Enter the item name'
+    const qty = Number(form.quantity)
+    if (String(form.quantity).trim() === '' || !Number.isFinite(qty)) problems.quantity = 'Enter a quantity (0 or more)'
+    else if (qty < 0) problems.quantity = 'Quantity cannot be negative'
+    else if (editing && !isKit && editing.itemType !== 'kit' && qty < Number(editing.outstanding || 0)) {
+      problems.quantity = `Cannot be less than ${editing.outstanding}, which is currently issued out`
+    }
+    const reorder = Number(form.reorderLevel)
+    if (String(form.reorderLevel).trim() === '' || !Number.isFinite(reorder) || reorder < 0) problems.reorderLevel = 'Enter a reorder level (0 or more)'
+    if (!hasListedPieces && !form.baseUnitId) problems.baseUnitId = 'Choose what this item is counted in'
+    if (Object.keys(problems).length) return fail(problems)
+    clear()
     const components = isKit
       ? form.components
           .filter((c) => c.name.trim())
@@ -147,6 +173,8 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
     setSaving(true)
     try {
       const saved = editing ? await updateItem(editing.id, payload) : await addItem(payload)
+      toast.success(editing ? <>Saved changes to <strong>{saved?.name || form.name}</strong></> : <>Added <strong>{saved?.name || form.name}</strong> to the inventory</>)
+      baseline.current = JSON.stringify(form) // saved: closing needs no "discard?" question
       onClose()
       onSaved?.(saved)
     } catch (err) {
@@ -167,6 +195,8 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
       unitsPerBase: {},
     }))
 
+  const dirty = open && JSON.stringify(form) !== baseline.current
+  const requestClose = useCloseGuard(dirty, onClose, saving)
   const countedIn = baseAbbr({ baseUnitId: form.baseUnitId }, units)
 
   // A category was renamed / merged in the manager while this form is open: follow it, so saving
@@ -179,28 +209,33 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
     <Modal
       open={open && !blocked}
       onClose={onClose}
+      dirty={dirty}
+      busy={saving}
       title={editing ? 'Edit Item' : 'Add Item'}
       size={form.itemType === 'kit' ? 'lg' : 'md'}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form ref={formRef} noValidate onSubmit={handleSubmit} onKeyDown={enterFlow} className="space-y-4">
         {formError && (
-          <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{formError}</div>
+          <div role="alert" className="flex items-start gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            {formError}
+          </div>
         )}
         <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-sm font-medium">SKU</label>
+          <Field
+            label="SKU"
+            required={!!editing}
+            error={errors.sku}
+            hint={!editing ? 'Leave blank to generate one from the category.' : undefined}
+          >
             <input
               className="input"
               value={form.sku}
               maxLength={50}
-              onChange={(e) => setForm({ ...form, sku: e.target.value })}
+              onChange={(e) => { setForm({ ...form, sku: e.target.value }); clear('sku') }}
               placeholder={editing ? '' : 'Auto-generated if left blank'}
-              required={!!editing}
             />
-            {!editing && (
-              <p className="mt-1 text-xs text-slate-400">Leave blank to generate one from the category.</p>
-            )}
-          </div>
+          </Field>
           <div>
             <div className="mb-1 flex items-center justify-between">
               <label className="block text-sm font-medium">Category</label>
@@ -221,15 +256,14 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
             />
           </div>
         </div>
-        <div>
-          <label className="mb-1 block text-sm font-medium">Name</label>
+        <Field label="Name" required error={errors.name}>
           <input
             className="input"
             value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            required
+            onChange={(e) => { setForm({ ...form, name: e.target.value }); clear('name') }}
+            autoFocus={!editing}
           />
-        </div>
+        </Field>
         <div>
           <label className="mb-1 block text-sm font-medium">Description</label>
           <textarea
@@ -301,14 +335,21 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
         {/* Kits that list their pieces are counted in sets/pieces, so units don't apply to them */}
         {!(form.itemType === 'kit' && form.components.some((c) => c.name.trim())) && (
           <>
-          <div>
-            <label className="mb-1 block text-sm font-medium">Counted in (base unit)</label>
+          <Field
+            label="Counted in (base unit)"
+            required
+            error={errors.baseUnitId}
+            hint={
+              editing?.hasHistory
+                ? "This item already has stock history, so what it is counted in can't be changed."
+                : 'What the stock number is measured in, e.g. Litre for engine oil. Tick a bigger unit (Drum) below to receive it in that and issue it in litres.'
+            }
+          >
             <Select
               className="input"
               value={form.baseUnitId}
-              onChange={(e) => handleBaseChange(e.target.value)}
+              onChange={(e) => { handleBaseChange(e.target.value); clear('baseUnitId') }}
               disabled={!!editing?.hasHistory}
-              required
             >
               {units.map((u) => (
                 <option key={u.id} value={u.id}>
@@ -316,12 +357,7 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
                 </option>
               ))}
             </Select>
-            <p className="mt-1 text-xs text-slate-400">
-              {editing?.hasHistory
-                ? "This item already has stock history, so what it is counted in can't be changed."
-                : 'What the stock number is measured in, e.g. Litre for engine oil. Tick a bigger unit (Drum) below to receive it in that and issue it in litres.'}
-            </p>
-          </div>
+          </Field>
           <ItemUnitsPicker
             originalUnitIds={editing?.unitIds || []}
             units={units}
@@ -336,46 +372,37 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
           </>
         )}
         <div className="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-sm font-medium">
-              {form.itemType === 'kit' ? 'Total sets owned' : editing ? `Total quantity (${countedIn})` : `Quantity (${countedIn})`}
-            </label>
+          <Field
+            label={form.itemType === 'kit' ? 'Total sets owned' : editing ? `Total quantity (${countedIn})` : `Quantity (${countedIn})`}
+            required
+            error={errors.quantity}
+            hint={
+              form.itemType !== 'kit' && editing && Number(editing.outstanding) > 0
+                ? `Everything you own, including ${editing.outstanding} currently issued out (${editing.quantity} in store). Can't be less than ${editing.outstanding}.`
+                : form.itemType === 'kit'
+                  ? `Every set you own, including any that are opened or issued out.${editing?.itemType === 'kit' ? ` Complete sets on the shelf (${editing.quantity}) are worked out for you.` : ''}`
+                  : undefined
+            }
+          >
             <input
               type="number"
               min="0"
               step="any"
               className="input"
               value={form.quantity}
-              onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-              required
+              onChange={(e) => { setForm({ ...form, quantity: e.target.value }); clear('quantity') }}
             />
-            {form.itemType !== 'kit' && editing && Number(editing.outstanding) > 0 && (
-              <p className="mt-1 text-xs text-slate-500">
-                Everything you own, including {editing.outstanding} currently issued out
-                ({editing.quantity} in store). Can't be less than {editing.outstanding}.
-              </p>
-            )}
-            {form.itemType === 'kit' && (
-              <p className="mt-1 text-xs text-slate-500">
-                Every set you own, including any that are opened or issued out.
-                {editing?.itemType === 'kit'
-                  ? ` Complete sets on the shelf (${editing.quantity}) are worked out for you.`
-                  : ''}
-              </p>
-            )}
-          </div>
-          <div>
-            <label className="mb-1 block text-sm font-medium">Reorder Level</label>
+          </Field>
+          <Field label="Reorder Level" required error={errors.reorderLevel}>
             <input
               type="number"
               min="0"
               step="any"
               className="input"
               value={form.reorderLevel}
-              onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })}
-              required
+              onChange={(e) => { setForm({ ...form, reorderLevel: e.target.value }); clear('reorderLevel') }}
             />
-          </div>
+          </Field>
           <div>
             <label className="mb-1 block text-sm font-medium">Location</label>
             <input
@@ -386,7 +413,7 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
           </div>
         </div>
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" onClick={onClose} className="btn-secondary">
+          <button type="button" onClick={requestClose} className="btn-secondary">
             Cancel
           </button>
           <button type="submit" className="btn-primary" disabled={saving}>

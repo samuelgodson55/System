@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../utils/api'
 import Modal from './Modal'
+import { enterFlow } from '../hooks/useEnterFlow'
 
 /**
  * Edit a saved recipient: fix the spelling of the name, or change the department that is
@@ -19,6 +20,7 @@ export default function RecipientEditModal({ recipient, onClose, onSaved }) {
   const [applyToHistory, setApplyToHistory] = useState(true)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const dirty = !!recipient && (name !== recipient.name || department !== (recipient.department || ''))
 
   useEffect(() => {
     if (recipient) {
@@ -62,9 +64,10 @@ export default function RecipientEditModal({ recipient, onClose, onSaved }) {
   const renamed = recipient && name.trim() && name.trim() !== recipient.name
 
   return (
-    <Modal open={!!recipient} onClose={onClose} title="Edit recipient" size="sm">
+    <Modal open={!!recipient} onClose={onClose} dirty={dirty} busy={saving} title="Edit recipient" size="sm">
       <form
         className="space-y-4"
+        onKeyDown={enterFlow}
         onSubmit={(e) => {
           e.preventDefault()
           save(false)

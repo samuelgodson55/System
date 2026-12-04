@@ -1,11 +1,23 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
-import { api } from '../utils/api'
+import { api, SESSION_EXPIRED_EVENT } from '../utils/api'
 
 const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
+  // true when the session ended by itself (expired / rejected token) rather than by the person signing out
+  const [sessionEnded, setSessionEnded] = useState(false)
+
+  // any API call that gets a 401 ends the session in place (no page reload); the router then redirects to login
+  useEffect(() => {
+    const onExpired = () => {
+      setSessionEnded(true)
+      setUser(null)
+    }
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired)
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired)
+  }, [])
 
   useEffect(() => {
     const token = localStorage.getItem('inventory_token')
@@ -27,6 +39,7 @@ export function AuthProvider({ children }) {
             if (err?.status === 401) {
               localStorage.removeItem('inventory_token')
               localStorage.removeItem('inventory_user')
+              setSessionEnded(true)
               setUser(null)
             }
           })
@@ -43,6 +56,7 @@ export function AuthProvider({ children }) {
       const data = await api.login(username, password)
       localStorage.setItem('inventory_token', data.token)
       localStorage.setItem('inventory_user', JSON.stringify(data.user))
+      setSessionEnded(false)
       setUser(data.user)
       return { success: true }
     } catch (e) {
@@ -69,14 +83,15 @@ export function AuthProvider({ children }) {
   }, [])
 
   const logout = useCallback(() => {
+    setSessionEnded(false)
     setUser(null)
     localStorage.removeItem('inventory_token')
     localStorage.removeItem('inventory_user')
   }, [])
 
   const value = useMemo(
-    () => ({ user, login, logout, loading, updateSession, refreshUser }),
-    [user, login, logout, loading, updateSession, refreshUser]
+    () => ({ user, login, logout, loading, sessionEnded, updateSession, refreshUser }),
+    [user, login, logout, loading, sessionEnded, updateSession, refreshUser]
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

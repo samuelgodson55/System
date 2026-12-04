@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useCallback, useEffect, useMemo, u
 import { api } from '../utils/api'
 import { useAuth } from './AuthContext'
 import { useSite } from './SiteContext'
+import { moveStock, insertAt, patchRecord, unpatchRecord, pick, changedKeys } from '../utils/optimistic'
 
 const InventoryContext = createContext(null)
 
@@ -37,6 +38,45 @@ export function InventoryProvider({ children }) {
   const [error, setError] = useState(null)
   // a slow answer for the site just left must never overwrite the one now shown
   const loadId = useRef(0)
+
+  // Always-current copies for the optimistic helpers (they must read the latest lists, not a stale closure)
+  const itemsRef = useRef(items)
+  const unitsRef = useRef(units)
+  const eventsRef = useRef(events)
+  itemsRef.current = items
+  unitsRef.current = units
+  eventsRef.current = events
+  const siteKeyRef = useRef(siteKey)
+  siteKeyRef.current = siteKey
+
+  // Saves running in the background. Drives the "Saving…" pill and the leave-page warning.
+  const [pendingWrites, setPendingWrites] = useState(0)
+  const pendingRef = useRef(0)
+  // Items whose predicted figures should be replaced by the server's. Re-read only once NOTHING else is
+  // in flight, so an early answer cannot overwrite the prediction of a save that is still running.
+  const dirtyRef = useRef(new Set())
+  const flushRef = useRef(() => {})
+  const track = useCallback(async (fn) => {
+    pendingRef.current += 1
+    setPendingWrites(pendingRef.current)
+    try {
+      return await fn()
+    } finally {
+      pendingRef.current -= 1
+      setPendingWrites(pendingRef.current)
+      if (pendingRef.current === 0) flushRef.current() // the last save finished: sync what was predicted
+    }
+  }, [])
+  useEffect(() => {
+    if (!pendingWrites) return undefined
+    // closing the tab while a change is still being sent would lose it: ask first
+    const warn = (e) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [pendingWrites])
 
   const refresh = useCallback(async () => {
     if (!userId) {
@@ -115,18 +155,54 @@ export function InventoryProvider({ children }) {
     return created
   }, [])
 
-  const updateUnit = useCallback(async (id, updates) => {
-    const updated = await api.updateUnit(id, updates)
-    setUnits((prev) => prev.map((u) => (u.id === id ? updated : u)))
-    return updated
-  }, [])
+  // Edit: the new values show at once; the server's answer replaces them, a refusal puts the old ones back.
+  const updateUnit = useCallback(
+    async (id, updates) => {
+      const site = siteKeyRef.current
+      const current = unitsRef.current.find((u) => u.id === id)
+      const keys = current ? changedKeys(current, updates) : []
+      const before = current ? pick(current, keys) : {}
+      const applied = pick(updates, keys)
+      if (keys.length) setUnits((prev) => patchRecord(prev, id, applied))
+      try {
+        const updated = await track(() => api.updateUnit(id, updates))
+        if (site === siteKeyRef.current) setUnits((prev) => prev.map((u) => (u.id === id ? updated : u)))
+        return updated
+      } catch (e) {
+        if (keys.length && site === siteKeyRef.current) setUnits((prev) => unpatchRecord(prev, id, before, applied))
+        throw e
+      }
+    },
+    [track]
+  )
 
-  const deleteUnit = useCallback(async (id) => {
-    await api.deleteUnit(id)
-    setUnits((prev) => prev.filter((u) => u.id !== id))
-    // the server drops the unit from every item that offered it
-    setItems((prev) => prev.map((i) => ({ ...i, unitIds: (i.unitIds || []).filter((u) => u !== id) })))
-  }, [])
+  // Delete: gone at once (and dropped from the items that offered it); restored if the server refuses.
+  const deleteUnit = useCallback(
+    async (id) => {
+      const site = siteKeyRef.current
+      const index = unitsRef.current.findIndex((u) => u.id === id)
+      const removed = unitsRef.current[index]
+      const affected = new Map(
+        itemsRef.current.filter((i) => (i.unitIds || []).includes(id)).map((i) => [i.id, i.unitIds])
+      )
+      if (removed) {
+        setUnits((prev) => prev.filter((u) => u.id !== id))
+        setItems((prev) => prev.map((i) => (affected.has(i.id) ? { ...i, unitIds: i.unitIds.filter((u) => u !== id) } : i)))
+      }
+      try {
+        await track(() => api.deleteUnit(id))
+        // (the server drops the unit from every item that offered it - already shown above)
+        if (!removed && site === siteKeyRef.current) setUnits((prev) => prev.filter((u) => u.id !== id))
+      } catch (e) {
+        if (removed && site === siteKeyRef.current) {
+          setUnits((prev) => (prev.some((u) => u.id === id) ? prev : insertAt(prev, removed, index)))
+          setItems((prev) => prev.map((i) => (affected.has(i.id) ? { ...i, unitIds: affected.get(i.id) } : i)))
+        }
+        throw e
+      }
+    },
+    [track]
+  )
 
   // Events
   const addEvent = useCallback(async (event) => {
@@ -135,16 +211,44 @@ export function InventoryProvider({ children }) {
     return created
   }, [])
 
-  const updateEvent = useCallback(async (id, updates) => {
-    const updated = await api.updateEvent(id, updates)
-    setEvents((prev) => prev.map((e) => (e.id === id ? updated : e)))
-    return updated
-  }, [])
+  const updateEvent = useCallback(
+    async (id, updates) => {
+      const site = siteKeyRef.current
+      const current = eventsRef.current.find((e) => e.id === id)
+      const keys = current ? changedKeys(current, updates) : []
+      const before = current ? pick(current, keys) : {}
+      const applied = pick(updates, keys)
+      if (keys.length) setEvents((prev) => patchRecord(prev, id, applied))
+      try {
+        const updated = await track(() => api.updateEvent(id, updates))
+        if (site === siteKeyRef.current) setEvents((prev) => prev.map((e) => (e.id === id ? updated : e)))
+        return updated
+      } catch (e) {
+        if (keys.length && site === siteKeyRef.current) setEvents((prev) => unpatchRecord(prev, id, before, applied))
+        throw e
+      }
+    },
+    [track]
+  )
 
-  const deleteEvent = useCallback(async (id) => {
-    await api.deleteEvent(id)
-    setEvents((prev) => prev.filter((e) => e.id !== id))
-  }, [])
+  const deleteEvent = useCallback(
+    async (id) => {
+      const site = siteKeyRef.current
+      const index = eventsRef.current.findIndex((e) => e.id === id)
+      const removed = eventsRef.current[index]
+      if (removed) setEvents((prev) => prev.filter((e) => e.id !== id))
+      try {
+        await track(() => api.deleteEvent(id))
+        if (!removed && site === siteKeyRef.current) setEvents((prev) => prev.filter((e) => e.id !== id))
+      } catch (e) {
+        if (removed && site === siteKeyRef.current) {
+          setEvents((prev) => (prev.some((x) => x.id === id) ? prev : insertAt(prev, removed, index)))
+        }
+        throw e
+      }
+    },
+    [track]
+  )
 
   // Items
   const addItem = useCallback(async (item) => {
@@ -159,27 +263,109 @@ export function InventoryProvider({ children }) {
     return updated
   }, [])
 
-  const deleteItem = useCallback(async (id) => {
-    await api.deleteItem(id)
-    setItems((prev) => prev.filter((i) => i.id !== id))
-  }, [])
+  // List screens remove the row at once and bring it back if the server refuses (e.g. still issued out).
+  // A screen that is showing this very item passes { optimistic: false } so it does not flash "not found"
+  // while it waits for the answer.
+  const deleteItem = useCallback(
+    async (id, { optimistic = true } = {}) => {
+      const site = siteKeyRef.current
+      const index = itemsRef.current.findIndex((i) => i.id === id)
+      const removed = itemsRef.current[index]
+      const early = optimistic && !!removed
+      if (early) setItems((prev) => prev.filter((i) => i.id !== id))
+      try {
+        await track(() => api.deleteItem(id))
+        if (!early && site === siteKeyRef.current) setItems((prev) => prev.filter((i) => i.id !== id))
+      } catch (e) {
+        if (early && site === siteKeyRef.current) {
+          setItems((prev) => (prev.some((i) => i.id === id) ? prev : insertAt(prev, removed, index)))
+        }
+        throw e
+      }
+    },
+    [track]
+  )
 
   // Re-read a single item (stock, outstanding, kit pieces) instead of the whole list
   const refreshItem = useCallback(async (id) => {
+    const site = siteKeyRef.current
     const fresh = await api.getItem(id)
+    if (site !== siteKeyRef.current) return fresh // the person switched site meanwhile: not this site's item
     setItems((prev) => (prev.some((i) => i.id === id) ? prev.map((i) => (i.id === id ? fresh : i)) : [...prev, fresh]))
     return fresh
   }, [])
 
+  flushRef.current = () => {
+    if (pendingRef.current > 0 || !dirtyRef.current.size) return
+    const ids = [...dirtyRef.current]
+    dirtyRef.current.clear()
+    for (const id of ids) refreshItem(id).catch((e) => console.error('Could not re-read item after saving', e))
+  }
+
   // Transactions are not kept in memory (the ledger can grow without limit): pages that
   // show history ask the server for just the rows they need.
+  //
+  // The new stock figure shows the moment the line is sent (plain items only: a kit's counts depend on
+  // its pieces, so those wait for the server). When the server confirms, the call returns straight away
+  // and the item is re-read in the background, so the screen no longer waits for a second round trip.
+  // A refusal takes the predicted change back out. A request that never got an answer (network / time-out)
+  // may or may not have been saved: the prediction is removed and the item re-read to show the real figure.
   const addTransaction = useCallback(
     async (txn) => {
-      const created = await api.createTransaction(txn)
-      await refreshItem(txn.itemId)
-      return created
+      const site = siteKeyRef.current
+      const item = itemsRef.current.find((i) => i.id === txn.itemId)
+      const qty = Number(txn.quantity)
+      const predict =
+        !!item && item.itemType !== 'kit' && ['receive', 'issue', 'return'].includes(txn.type) && Number.isFinite(qty) && qty > 0
+      if (predict) setItems((prev) => prev.map((i) => (i.id === txn.itemId ? moveStock(i, txn.type, qty) : i)))
+      // The rollback and the "re-read this item" mark both happen BEFORE this save counts as finished: the
+      // re-read (see flushRef) then runs once, after the last running save, and always sees the rolled-back
+      // list (a late rollback would be applied on top of the server's figures and double-count).
+      // A definite refusal needs no re-read; a request that got no answer may have been saved, so it does.
+      return track(async () => {
+        try {
+          const saved = await api.createTransaction(txn)
+          dirtyRef.current.add(txn.itemId) // the server's own figures replace the prediction
+          return saved
+        } catch (e) {
+          if (predict && site === siteKeyRef.current) {
+            setItems((prev) => prev.map((i) => (i.id === txn.itemId ? moveStock(i, txn.type, qty, -1) : i)))
+          }
+          if (!e.status) dirtyRef.current.add(txn.itemId)
+          throw e
+        }
+      })
     },
-    [refreshItem]
+    [refreshItem, track]
+  )
+
+  // "Undo" for the notice shown after a save. `predictions` ([{ itemId, type, quantity }], plain items only) take the
+  // stock figure back at once; the server's own figures replace them when it answers, and a refusal (for example
+  // "already returned") puts the prediction back. Without predictions the affected items are simply re-read.
+  const undoTransactions = useCallback(
+    async (ids, { predictions = [], itemIds = [] } = {}) => {
+      const site = siteKeyRef.current
+      const preds = predictions.filter((p) => Number.isFinite(Number(p.quantity)) && Number(p.quantity) > 0)
+      const apply = (list, sign) =>
+        list.map((i) => {
+          let next = i
+          for (const p of preds) if (p.itemId === i.id && i.itemType !== 'kit') next = moveStock(next, p.type, Number(p.quantity), sign)
+          return next
+        })
+      if (preds.length) setItems((prev) => apply(prev, -1))
+      return track(async () => {
+        try {
+          const res = await api.undoTransactions(ids)
+          for (const id of new Set([...preds.map((p) => p.itemId), ...itemIds, ...(res.itemIds || [])])) dirtyRef.current.add(id)
+          return res
+        } catch (e) {
+          if (preds.length && site === siteKeyRef.current) setItems((prev) => apply(prev, +1))
+          if (!e.status) for (const id of new Set([...preds.map((p) => p.itemId), ...itemIds])) dirtyRef.current.add(id)
+          throw e
+        }
+      })
+    },
+    [track]
   )
 
   // Kit operations touch several ledger rows and one item's stock counters
@@ -260,6 +446,7 @@ export function InventoryProvider({ children }) {
       refreshCategories,
       loading,
       error,
+      pendingWrites,
       refresh,
       addUnit,
       updateUnit,
@@ -271,6 +458,7 @@ export function InventoryProvider({ children }) {
       updateItem,
       deleteItem,
       addTransaction,
+      undoTransactions,
       issueKit,
       returnKit,
       returnBatch,
@@ -293,6 +481,7 @@ export function InventoryProvider({ children }) {
       refreshCategories,
       loading,
       error,
+      pendingWrites,
       refresh,
       addUnit,
       updateUnit,
@@ -304,6 +493,7 @@ export function InventoryProvider({ children }) {
       updateItem,
       deleteItem,
       addTransaction,
+      undoTransactions,
       issueKit,
       returnKit,
       returnBatch,

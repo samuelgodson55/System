@@ -3,6 +3,7 @@ import { RotateCcw, Wrench } from 'lucide-react'
 import Modal from '../Modal'
 import { useInventory } from '../../context/InventoryContext'
 import { piecesOut, plural } from '../../utils/returns'
+import { enterFlow } from '../../hooks/useEnterFlow'
 
 /**
  * Confirm returning everything one person has out. Every line is booked back in full in a
@@ -40,7 +41,7 @@ export default function ReturnAllModal({ group, onClose, onDone }) {
   return (
     <Modal open={!!group} onClose={busy ? () => {} : onClose} title="Return everything" size="md">
       {group && (
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} onKeyDown={enterFlow} className="space-y-4">
           <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm">
             <p><span className="text-slate-500">From:</span> <strong>{group.label}</strong>
               {group.sublabel ? ` · ${group.sublabel}` : ''}</p>

@@ -7,9 +7,12 @@ import { refreshFaultSummary } from '../utils/faults'
 import FaultCard from './FaultCard'
 import FaultFormModal from './FaultFormModal'
 import FaultResolveModal from './FaultResolveModal'
+import { useConfirm } from './ConfirmProvider'
+import { RowsSkeleton } from './Skeleton'
 
 /** Faults of one item (open first, resolved history below) with report / edit / resolve. */
 export default function ItemFaultsPanel({ item }) {
+  const confirm = useConfirm()
   const { user } = useAuth()
   const { hash } = useLocation()
   const [faults, setFaults] = useState([])
@@ -57,7 +60,7 @@ export default function ItemFaultsPanel({ item }) {
       <div className="space-y-3 p-5">
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         {loading ? (
-          <p className="text-sm text-slate-400">Loading…</p>
+          <RowsSkeleton rows={2} label="Loading faults" />
         ) : open.length === 0 ? (
           <p className="text-sm text-slate-400">No open faults on this item.</p>
         ) : (
@@ -65,7 +68,7 @@ export default function ItemFaultsPanel({ item }) {
             <FaultCard key={f.id} fault={f} isAdmin={user?.role === 'admin'}
               onEdit={(x) => setForm({ open: true, fault: x })}
               onResolve={setResolving}
-              onDelete={(x) => window.confirm('Delete this fault record permanently?') && act(() => api.deleteFault(x.id))} />
+              onDelete={async (x) => { if (await confirm({ title: 'Delete this fault record?', message: 'It is removed permanently and cannot be restored.', confirmLabel: 'Delete', tone: 'danger' })) act(() => api.deleteFault(x.id)) }} />
           ))
         )}
         {resolved.length > 0 && (
@@ -76,7 +79,7 @@ export default function ItemFaultsPanel({ item }) {
             {showResolved && resolved.map((f) => (
               <FaultCard key={f.id} fault={f} isAdmin={user?.role === 'admin'}
                 onReopen={(x) => act(() => api.reopenFault(x.id))}
-                onDelete={(x) => window.confirm('Delete this fault record permanently?') && act(() => api.deleteFault(x.id))} />
+                onDelete={async (x) => { if (await confirm({ title: 'Delete this fault record?', message: 'It is removed permanently and cannot be restored.', confirmLabel: 'Delete', tone: 'danger' })) act(() => api.deleteFault(x.id)) }} />
             ))}
           </>
         )}

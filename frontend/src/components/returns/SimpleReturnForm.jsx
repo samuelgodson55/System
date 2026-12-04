@@ -6,13 +6,20 @@ import UnitSelect from '../UnitSelect'
 import { defaultUnitId } from '../../utils/units'
 import { CONSUMABLE_REASONS, baseUnitLabel, joinNotes } from '../../utils/returns'
 import { formatDate } from '../../utils/format'
+import { enterFlow } from '../../hooks/useEnterFlow'
+import Field from '../Field'
+import Select from '../Select'
+import { useModalDirty } from '../Modal'
+import { useFormErrors } from '../../hooks/useFormErrors'
+import { useUndoToast } from '../../hooks/useUndoToast'
+import { lineLabel } from '../../utils/format'
 
 /**
  * Return form for a plain item (reusable or consumable): how much comes back, in which unit.
  * Consumables also ask why, because they are normally used up – the typical case is the wrong
  * item having been issued (gloves handed out, face masks wanted instead).
  */
-export default function SimpleReturnForm({ item, balance, onCancel, onDone }) {
+export default function SimpleReturnForm({ item, balance, onCancel, onDone, onUndone }) {
   const { units, addTransaction, convertToBase, unitFactor } = useInventory()
   const { user } = useAuth()
   const isConsumable = item.itemType === 'consumable'
@@ -24,8 +31,13 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone }) {
   const [qty, setQty] = useState(isConsumable ? '' : String(balance.outstanding))
   const [reason, setReason] = useState(isConsumable ? CONSUMABLE_REASONS[0] : '')
   const [notes, setNotes] = useState('')
-  const [err, setErr] = useState('')
+  const [err, setErr] = useState('') // a refusal from the server
   const [busy, setBusy] = useState(false)
+  const { errors, formRef, fail, clear } = useFormErrors()
+  const notify = useUndoToast()
+
+  const startQty = isConsumable ? '' : String(balance.outstanding)
+  useModalDirty(!busy && (qty !== startQty || notes.trim() !== ''))
 
   const factor = (unitId && unitFactor(unitId, item)) || 1
   const maxInUnit = Math.floor((balance.outstanding / factor + 1e-6) * 10000) / 10000
@@ -41,22 +53,30 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone }) {
       setUnitId(item.baseUnitId || defaultUnitId(item, units))
       setQty(String(balance.outstanding))
     }
+    clear('qty')
   }
+
+  // shown beside the field as the number is typed
+  const typed = Number(qty)
+  const liveError =
+    qty !== '' && typed > 0 && convertToBase(typed, unitId, item) > balance.outstanding + 1e-6
+      ? `Only ${balance.outstanding} ${unitName} can come back${factor !== 1 ? ` (${maxInUnit}${unitAbbr ? ` ${unitAbbr}` : ''} in the selected unit)` : ''}`
+      : ''
 
   const submit = async (e) => {
     e.preventDefault()
     setErr('')
     const n = Number(qty)
     const baseQty = convertToBase(n, unitId, item)
-    if (!(n > 0) || !(baseQty > 0)) return setErr('Quantity must be greater than 0')
-    if (baseQty > balance.outstanding + 1e-6) {
-      return setErr(`Max returnable is ${balance.outstanding} ${unitName} (${maxInUnit}${unitAbbr ? ` ${unitAbbr}` : ''} in the selected unit)`)
-    }
+    if (qty === '') return fail({ qty: 'Enter how many are coming back' })
+    if (!(n > 0) || !(baseQty > 0)) return fail({ qty: 'Quantity must be greater than 0' })
+    if (liveError) return fail({ qty: liveError })
+    clear()
     setBusy(true)
     try {
       // Do not send source/eventId – the server attributes the return to the
       // original issue context(s) via FIFO so event history and SOURCE stay correct.
-      await addTransaction({
+      const saved = await addTransaction({
         itemId: item.id,
         type: 'return',
         quantity: baseQty,
@@ -67,6 +87,18 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone }) {
         notes: joinNotes(isConsumable ? `Reason: ${reason}` : '', notes),
         performedBy: user?.name || 'Unknown',
       })
+      const label = lineLabel(n, unitAbbr || unitName, item.name)
+      notify({
+        message: (
+          <>
+            <strong>{balance.recipient}</strong> returned <strong>{label}</strong>
+          </>
+        ),
+        ids: item.itemType === 'kit' ? null : saved?.ids,
+        predictions: [{ itemId: item.id, type: 'return', quantity: baseQty }],
+        undoneMessage: `Undone – ${label} is out with ${balance.recipient} again.`,
+        onUndone,
+      })
       onDone({ qty: n, unit: unitAbbr || unitName, consumable: isConsumable })
     } catch (e2) {
       setErr(e2.message || 'Return failed')
@@ -76,7 +108,7 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone }) {
   }
 
   return (
-    <form onSubmit={submit} className="space-y-4">
+    <form ref={formRef} noValidate onSubmit={submit} onKeyDown={enterFlow} className="space-y-4">
       <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm">
         <p><span className="text-slate-500">Item:</span> <strong>{item.name}</strong></p>
         <p className="mt-1">
@@ -102,41 +134,43 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone }) {
         </p>
       )}
 
-      {err && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{err}</div>}
+      {err && <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{err}</div>}
 
-      <div>
-        <label className="mb-1 block text-sm font-medium">
-          Quantity returning{unitAbbr ? ` (${unitAbbr})` : ''}
-        </label>
+      <Field
+        label={`Quantity returning${unitAbbr ? ` (${unitAbbr})` : ''}`}
+        required
+        error={errors.qty || liveError}
+        action={{ label: `Use ${maxInUnit}`, onClick: () => { setQty(String(maxInUnit)); clear('qty') } }}
+      >
         <input
           type="number"
           min="0.0001"
-          max={maxInUnit}
           step="any"
+          inputMode="decimal"
           className="input"
           value={qty}
-          onChange={(e) => setQty(e.target.value)}
+          onChange={(e) => {
+            setQty(e.target.value)
+            clear('qty')
+          }}
           placeholder={`Max ${maxInUnit}`}
-          required
           autoFocus
         />
-        <button type="button" className="mt-1.5 text-xs text-primary-600 hover:underline" onClick={returnAll}>
-          Return all ({balance.outstanding} {unitName})
-        </button>
-      </div>
+      </Field>
+      <button type="button" className="-mt-2 text-xs text-primary-600 hover:underline" onClick={returnAll}>
+        Return all ({balance.outstanding} {unitName})
+      </button>
 
-      <div>
-        <label className="mb-1 block text-sm font-medium">Unit</label>
-        <UnitSelect item={item} units={units} value={unitId} onChange={setUnitId} />
-      </div>
+      <Field label="Unit">
+        <UnitSelect item={item} units={units} value={unitId} onChange={(id) => { setUnitId(id); clear('qty') }} />
+      </Field>
 
       {isConsumable && (
-        <div>
-          <label className="mb-1 block text-sm font-medium">Reason</label>
-          <select className="input" value={reason} onChange={(e) => setReason(e.target.value)}>
+        <Field label="Reason">
+          <Select className="input" value={reason} onChange={(e) => setReason(e.target.value)}>
             {CONSUMABLE_REASONS.map((r) => <option key={r}>{r}</option>)}
-          </select>
-        </div>
+          </Select>
+        </Field>
       )}
 
       <div>

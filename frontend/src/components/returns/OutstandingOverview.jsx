@@ -8,10 +8,12 @@ import ServerExportButtons from '../ServerExportButtons'
 import StatusBadge from '../StatusBadge'
 import Select from '../Select'
 import RecipientEditModal from '../RecipientEditModal'
+import DepartmentManagerModal from '../DepartmentManagerModal'
 import { formatDate } from '../../utils/format'
 import { plural } from '../../utils/returns'
 import OutstandingQuantity from './OutstandingQuantity'
 import OutstandingDetailModal from './OutstandingDetailModal'
+import { RowsSkeleton } from '../Skeleton'
 
 const PAGE_SIZE = 6
 // lines shown per person/item card; the rest open in the detail dialog so a card never grows unbounded
@@ -104,6 +106,7 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
   const isAdmin = user?.role === 'admin' // fixing a person's records (name / department) is admin-only
   const [conflicts, setConflicts] = useState([])
   const [fixing, setFixing] = useState(null)
+  const [managingDepts, setManagingDepts] = useState(false)
 
   useEffect(() => {
     const t = setTimeout(() => { setDebounced(search.trim()); setPage(1) }, 300)
@@ -191,9 +194,9 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
               Clear
             </button>
           )}
-          {!department && !byDept && departments.length > 0 && (
-            <button type="button" className="text-xs text-primary-700 hover:underline" onClick={() => { setGroupBy('department'); setPage(1) }}>
-              See stock held by each department
+          {isAdmin && (
+            <button type="button" className="text-xs text-primary-700 hover:underline" onClick={() => setManagingDepts(true)}>
+              Rename departments
             </button>
           )}
         </div>
@@ -240,7 +243,7 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
         )}
 
         {!data && loading ? (
-          <p className="py-12 text-center text-sm text-slate-400">Loading…</p>
+          <RowsSkeleton rows={5} label="Loading" />
         ) : data && data.groups.length === 0 ? (
           <div className="flex flex-col items-center py-12 text-center">
             <CheckCircle className="mb-2 h-8 w-8 text-emerald-300" />
@@ -311,6 +314,17 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
         recipient={fixing}
         onClose={() => setFixing(null)}
         onSaved={() => { loadConflicts(); load() }}
+      />
+
+      <DepartmentManagerModal
+        open={managingDepts}
+        onClose={() => setManagingDepts(false)}
+        onRenamed={(oldName, res) => {
+          // keep an active department filter pointing at the renamed department
+          if (department && department.toLowerCase() === oldName.toLowerCase()) setDepartment(res.department)
+          loadConflicts()
+          load()
+        }}
       />
 
       <OutstandingDetailModal

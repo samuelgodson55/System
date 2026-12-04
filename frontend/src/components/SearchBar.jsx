@@ -5,8 +5,9 @@ import { Search, X } from 'lucide-react'
  * Search field with a magnifier and a clear (×) button.
  * The × appears as soon as there is text; it empties the field and keeps the cursor in it.
  * Esc clears too (and is swallowed when it did, so it won't also close a surrounding dialog).
+ * onEnter (optional): called on Enter - used by pick-an-item screens to choose the top match from the keyboard.
  */
-function SearchBar({ value, onChange, placeholder = 'Search...', autoFocus = false, ariaLabel }) {
+function SearchBar({ value, onChange, placeholder = 'Search...', autoFocus = false, ariaLabel, onEnter }) {
   const input = useRef(null)
   const has = !!value
 
@@ -28,6 +29,11 @@ function SearchBar({ value, onChange, placeholder = 'Search...', autoFocus = fal
         aria-label={ariaLabel || placeholder}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
+          if (e.key === 'Enter' && onEnter && !e.nativeEvent.isComposing) {
+            e.preventDefault() // never submits a surrounding form
+            onEnter()
+            return
+          }
           if (e.key === 'Escape' && has) {
             e.preventDefault()
             e.stopPropagation()

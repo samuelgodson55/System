@@ -24,6 +24,10 @@ export default function RecipientCombobox({
   onEdit,
   required = true,
   placeholder = 'Choose a recipient or type a new name',
+  id,
+  className = '',
+  'aria-invalid': ariaInvalid,
+  'aria-describedby': ariaDescribedBy,
 }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
@@ -103,7 +107,10 @@ export default function RecipientCombobox({
     <div ref={wrap} className="relative">
       <div ref={field} className="relative">
         <input
-          className="input pr-16"
+          id={id}
+          className={`input pr-16 ${className}`}
+          aria-invalid={ariaInvalid}
+          aria-describedby={ariaDescribedBy}
           role="combobox"
           aria-expanded={open}
           aria-controls={listId}

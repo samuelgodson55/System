@@ -14,6 +14,12 @@ import Modal from '../Modal'
 import StatusBadge from '../StatusBadge'
 import RecipientCombobox from '../RecipientCombobox'
 import Select from '../Select'
+import { enterFlow } from '../../hooks/useEnterFlow'
+import Field from '../Field'
+import { useFormErrors } from '../../hooks/useFormErrors'
+import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
+import { useUndoToast } from '../../hooks/useUndoToast'
+import { toast } from '../../utils/toast'
 
 const MAX_LINES = 200 // keep in step with the server (services/bulk.js)
 
@@ -38,6 +44,8 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
   const { items, units, events, reloadItems, convertToBase } = useInventory()
   const { byItem: faultsByItem } = useFaultSummary()
   const { recipients, reload: reloadRecipients } = useRecipients()
+  const { errors: headErrors, formRef, fail, clear } = useFormErrors()
+  const notify = useUndoToast()
 
   const [head, setHead] = useState(EMPTY_HEAD)
   const [lines, setLines] = useState([]) // { key, itemId, unitId, qty }
@@ -82,16 +90,16 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
     setFocusKey(null)
   }, [focusKey, lines])
 
-  // a half-built batch is easy to lose by accident (reload, closing the tab)
-  useEffect(() => {
-    if (!lines.length || result) return undefined
-    const warn = (e) => {
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [lines.length, result])
+  // a half-built batch is easy to lose by accident (reload, closing the tab, clicking another menu entry)
+  const dirty =
+    !result &&
+    (lines.length > 0 ||
+      head.recipient.trim() !== '' ||
+      head.notes.trim() !== '' ||
+      head.vendor.trim() !== '' ||
+      head.eventId !== '' ||
+      (!deptLocked && head.department.trim() !== ''))
+  useUnsavedChanges(dirty)
 
   // ---- item picker -------------------------------------------------------------------------
   const q = search.trim().toLowerCase()
@@ -168,24 +176,30 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
   const incomplete = rows.filter((r) => r.problem).length
   const unit = (id) => units.find((u) => u.id === id)
 
-  const headProblem = () => {
+  const headProblems = () => {
+    const p = {}
     if (isIssue) {
-      if (!head.recipient.trim()) return 'Choose or type the recipient'
-      if (!head.department.trim()) return 'Enter the department'
-      if (head.purpose === 'event' && !head.eventId) return 'Select the event'
+      if (!head.recipient.trim()) p.recipient = 'Choose a recipient or type a new name'
+      if (!head.department.trim()) p.department = 'Enter the department'
+      if (head.purpose === 'event' && !head.eventId) p.eventId = 'Select the event'
     }
-    return ''
+    return p
   }
 
   const review = (e) => {
     e.preventDefault()
     setFormError('')
     setLineErrors({})
+    clear()
     if (!lines.length) return setFormError('Add at least one item')
     setShowAll(true)
-    if (incomplete) return setFormError('Fix the highlighted lines first')
-    const hp = headProblem()
-    if (hp) return setFormError(hp)
+    const hp = headProblems()
+    if (incomplete) {
+      setFormError('Fix the highlighted lines first')
+      if (Object.keys(hp).length) fail(hp)
+      return
+    }
+    if (Object.keys(hp).length) return fail(hp)
     setConfirmOpen(true)
   }
 
@@ -213,6 +227,24 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
       requestId.current = newRequestId()
       await reloadItems().catch(() => {}) // the save worked; a failed refresh must not look like a failed save
       reloadRecipients()
+      // "Undo" is offered for plain items only (a kit's lines are corrected with a new entry instead)
+      const undoable = !res.replayed && res.lines.every((l) => itemsById.get(l.itemId)?.itemType !== 'kit')
+      notify({
+        message: (
+          <>
+            {isIssue ? 'Issued' : 'Received'} <strong>{res.count} {res.count === 1 ? 'item' : 'items'}</strong>
+            {isIssue && res.recipient ? <> to <strong>{res.recipient}</strong></> : ''}
+          </>
+        ),
+        ids: undoable ? res.lines.map((l) => l.transactionId) : null,
+        itemIds: res.lines.map((l) => l.itemId),
+        undoneMessage: `Undone – the ${res.count} ${res.count === 1 ? 'entry was' : 'entries were'} taken back and stock restored.`,
+        onUndone: () => {
+          reloadItems().catch(() => {})
+          setResult(null)
+          onSaved?.(res)
+        },
+      })
       setResult(res)
       setLines([])
       setShowAll(false)
@@ -365,7 +397,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
 
   return (
     <>
-    <form onSubmit={review} className="space-y-5" noValidate>
+    <form ref={formRef} onSubmit={review} onKeyDown={enterFlow} className="space-y-5" noValidate>
       {formError && (
         <div role="alert" className="flex items-start gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -381,41 +413,40 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
         {isIssue ? (
           <>
             <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-sm font-medium">Recipient</label>
+              <Field label="Recipient" required error={headErrors.recipient}>
                 <RecipientCombobox
                   value={head.recipient}
-                  onChange={(recipient) => set({ recipient })}
+                  onChange={(recipient) => { set({ recipient }); clear('recipient') }}
                   recipients={recipients}
                   required={false}
-                  onPick={(r, { explicit }) =>
+                  onPick={(r, { explicit }) => {
                     setHead((h) => ({
                       ...h,
                       department: r.department ? r.department : explicit ? '' : h.department || '',
                     }))
-                  }
+                    clear('department')
+                  }}
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium">Department</label>
+              </Field>
+              <Field
+                label="Department"
+                required
+                error={headErrors.department}
+                hint={deptLocked ? `${savedRecipient.name}’s saved department. Change it from Issue Stock → Edit under the recipient.` : undefined}
+              >
                 <input
                   className={`input ${deptLocked ? 'bg-slate-50 text-slate-600' : ''}`}
                   value={head.department}
-                  onChange={(e) => set({ department: e.target.value })}
+                  onChange={(e) => { set({ department: e.target.value }); clear('department') }}
                   placeholder="e.g. IT, Maintenance"
                   list="bulk-issue-departments"
                   maxLength={120}
                   readOnly={deptLocked}
                 />
-                {deptLocked && (
-                  <p className="mt-1 text-xs text-slate-500">
-                    {savedRecipient.name}’s saved department. Change it from Issue Stock → Edit under the recipient.
-                  </p>
-                )}
-                <datalist id="bulk-issue-departments">
-                  {departments.map((d) => <option key={d} value={d} />)}
-                </datalist>
-              </div>
+              </Field>
+              <datalist id="bulk-issue-departments">
+                {departments.map((d) => <option key={d} value={d} />)}
+              </datalist>
             </div>
             <div>
               <label className="mb-1 block text-sm font-medium">Purpose</label>
@@ -434,13 +465,12 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
               </div>
             </div>
             {head.purpose === 'event' && (
-              <div>
-                <label className="mb-1 block text-sm font-medium">Event</label>
-                <Select className="input" value={head.eventId} onChange={(e) => set({ eventId: e.target.value })}>
+              <Field label="Event" required error={headErrors.eventId}>
+                <Select className="input" value={head.eventId} onChange={(e) => { set({ eventId: e.target.value }); clear('eventId') }}>
                   <option value="">Select event…</option>
                   {activeEvents.map((e) => <option key={e.id} value={e.id}>{e.name} ({e.status})</option>)}
                 </Select>
-              </div>
+              </Field>
             )}
           </>
         ) : (
@@ -575,7 +605,8 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
                     min="0.0001"
                     step="any"
                     inputMode="decimal"
-                    className={`input text-right ${msg ? 'border-red-400' : ''}`}
+                    className={`input text-right ${msg ? 'input-error' : ''}`}
+                    aria-invalid={msg ? true : undefined}
                     placeholder="Qty"
                     aria-label={`Quantity of ${item?.name || 'item'}`}
                     value={line.qty}
@@ -622,7 +653,16 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory }) {
             <button
               type="button"
               className="btn-ghost"
-              onClick={() => { setLines([]); setLineErrors({}); setFormError(''); setShowAll(false) }}
+              onClick={() => {
+                const removed = lines
+                setLines([])
+                setLineErrors({})
+                setFormError('')
+                setShowAll(false)
+                toast.info(`Cleared ${removed.length} ${removed.length === 1 ? 'item' : 'items'} from the list`, {
+                  action: { label: 'Undo', onClick: () => setLines((cur) => (cur.length ? cur : removed)) },
+                })
+              }}
             >
               Clear list
             </button>

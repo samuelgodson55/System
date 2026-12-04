@@ -59,6 +59,8 @@ export default function Select({
   autoFocus,
   menuMaxHeight = 288,
   'aria-label': ariaLabel,
+  'aria-invalid': ariaInvalid,
+  'aria-describedby': ariaDescribedBy,
 }) {
   const options = useMemo(() => readOptions(children), [children])
   const current = String(value ?? '')
@@ -195,6 +197,8 @@ export default function Select({
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-label={ariaLabel}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
         onClick={() => (open ? close() : openMenu())}
         onKeyDown={onKeyDown}
         className={`${fieldCls} flex w-full items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500`}

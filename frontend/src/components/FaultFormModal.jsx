@@ -7,6 +7,7 @@ import { hasComponents } from '../utils/kits'
 import { refreshFaultSummary } from '../utils/faults'
 import Select from './Select'
 import SearchBar from './SearchBar'
+import { enterFlow } from '../hooks/useEnterFlow'
 
 const empty = {
   itemId: '', componentId: '', description: '', usability: 'usable', workaround: '', quantityAffected: '1', foundWith: '',
@@ -23,22 +24,24 @@ export default function FaultFormModal({ open, onClose, item = null, fault = nul
   const [q, setQ] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [baseline, setBaseline] = useState('')
 
   useEffect(() => {
     if (!open) return
     setError('')
     setQ('')
     setSaving(false)
-    if (fault) {
-      setF({
-        itemId: fault.itemId, componentId: fault.componentId || '', description: fault.description,
-        usability: fault.usability, workaround: fault.workaround || '',
-        quantityAffected: String(fault.quantityAffected), foundWith: fault.foundWith || '',
-      })
-    } else {
-      setF({ ...empty, itemId: item?.id || '' })
-    }
+    const start = fault
+      ? {
+          itemId: fault.itemId, componentId: fault.componentId || '', description: fault.description,
+          usability: fault.usability, workaround: fault.workaround || '',
+          quantityAffected: String(fault.quantityAffected), foundWith: fault.foundWith || '',
+        }
+      : { ...empty, itemId: item?.id || '' }
+    setF(start)
+    setBaseline(JSON.stringify(start)) // what the form held when it opened: anything else is unsaved
   }, [open, fault, item])
+  const dirty = open && baseline !== '' && JSON.stringify(f) !== baseline
 
   const chosen = items.find((i) => i.id === f.itemId) || item
   const isKit = hasComponents(chosen)
@@ -83,8 +86,8 @@ export default function FaultFormModal({ open, onClose, item = null, fault = nul
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={fault ? 'Edit fault' : 'Report a fault'}>
-      <form onSubmit={submit} className="space-y-4">
+    <Modal open={open} onClose={onClose} dirty={dirty} busy={saving} title={fault ? 'Edit fault' : 'Report a fault'}>
+      <form onSubmit={submit} onKeyDown={enterFlow} className="space-y-4">
         {error && <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
 
         <div>

@@ -8,6 +8,7 @@ import SearchBar from './SearchBar'
 import Pagination from './Pagination'
 import ServerExportButtons from './ServerExportButtons'
 import EmptyState from './EmptyState'
+import { RowsSkeleton } from './Skeleton'
 
 const PAGE_SIZE = 8
 
@@ -125,7 +126,7 @@ export default function ReceiptHistory({ itemId = null, refreshKey = 0, onReceiv
 
       {data.rows.length === 0 ? (
         loading ? (
-          <p className="py-8 text-center text-sm text-slate-400">Loading…</p>
+          <RowsSkeleton rows={5} label="Loading" />
         ) : (
           <EmptyState
             icon={History}

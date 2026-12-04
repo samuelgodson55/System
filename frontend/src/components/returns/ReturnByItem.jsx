@@ -77,7 +77,7 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
     return (
       <div className="card p-5">
         <label className="mb-2 block text-sm font-medium">Select item to return</label>
-        <SearchBar value={search} onChange={setSearch} placeholder="Search items or kits…" />
+        <SearchBar value={search} onChange={setSearch} placeholder="Search items or kits…" onEnter={() => filtered[0] && choose(filtered[0])} />
         <div className="mt-3 flex flex-wrap gap-1.5">
           {FILTERS.map((f) => (
             <button

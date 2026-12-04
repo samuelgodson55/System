@@ -1,5 +1,5 @@
-import { Suspense } from 'react'
-import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard,
   Package,
@@ -23,12 +23,21 @@ import {
   Users,
   Store,
   ChevronDown,
+  Search,
 } from 'lucide-react'
-import { useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useBranding } from '../context/BrandingContext'
 import { useSite } from '../context/SiteContext'
 import { useFaultSummary } from '../utils/faults'
+import { PageMetaContext } from '../hooks/usePageTitle'
+import { breadcrumbsFor, matchRoute, parentPath } from '../utils/navigation'
+import Breadcrumbs from './Breadcrumbs'
+import RouteEffects from './RouteEffects'
+import ErrorBoundary from './ErrorBoundary'
+import Toaster from './Toaster'
+import { PageSkeleton } from './Skeleton'
+import { useInventory } from '../context/InventoryContext'
+import CommandPalette, { isMac, useCommandPaletteHotkeys } from './CommandPalette'
 
 const navItems = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -54,20 +63,59 @@ export default function Layout() {
   // the site being worked in replaces the old free-text "site location" wherever it was shown
   const siteLocation = activeSite?.name || brandingSite
   const faultSummary = useFaultSummary()
+  const { pendingWrites } = useInventory()
   const navigate = useNavigate()
   const location = useLocation()
   const isHome = location.pathname === '/'
-  // 'default' key = first page loaded in this tab, so there is nothing to go back to
-  const goBack = () => (location.key !== 'default' ? navigate(-1) : navigate('/'))
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const mainRef = useRef(null)
 
-  const handleLogout = () => {
-    logout()
-    navigate('/login')
+  // global search: "/" or Ctrl/⌘+K from anywhere
+  const [searchOpen, setSearchOpen] = useState(false)
+  const toggleSearch = useCallback((force) => setSearchOpen((o) => (typeof force === 'boolean' ? force : !o)), [])
+  const closeSearch = useCallback(() => setSearchOpen(false), [])
+  useCommandPaletteHotkeys(toggleSearch, searchOpen)
+
+  // a screen can name itself (the item / event being viewed) for the tab title and breadcrumbs
+  const [pageLabel, setPageLabel] = useState(null)
+  const setLabel = useCallback((l) => setPageLabel(l), [])
+  const metaValue = useMemo(() => ({ setLabel }), [setLabel])
+  const route = matchRoute(location.pathname)
+  const screenTitle = pageLabel || route?.title || ''
+  const trail = useMemo(() => breadcrumbsFor(location.pathname, pageLabel), [location.pathname, pageLabel])
+
+  // Back = the browser's Back when the person came from another screen of this app; otherwise
+  // (link opened in a new tab, bookmark) go UP one level instead of doing nothing or leaving the app.
+  const goBack = () => {
+    const hasInAppHistory = (window.history.state?.idx ?? 0) > 0
+    if (hasInAppHistory) navigate(-1)
+    else navigate(parentPath(location.pathname), { replace: true })
   }
 
+  const handleLogout = () => {
+    // go to the login page first (flagged as deliberate) so signing out never "remembers" this page as a return target
+    navigate('/login', { replace: true, state: { signedOut: true } })
+    logout()
+  }
+
+  // browser tab: "Item name · Company" so tabs and history entries are recognisable
+  useEffect(() => {
+    document.title = screenTitle ? `${screenTitle} · ${displayName}` : displayName
+  }, [screenTitle, displayName])
+
   return (
+    <PageMetaContext.Provider value={metaValue}>
     <div className="flex h-screen overflow-hidden">
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault()
+          mainRef.current?.focus()
+        }}
+        className="sr-only z-[60] rounded-lg bg-white px-4 py-2 text-sm font-medium text-primary-700 shadow focus:not-sr-only focus:fixed focus:left-3 focus:top-3"
+      >
+        Skip to main content
+      </a>
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/40 lg:hidden"
@@ -81,6 +129,7 @@ export default function Layout() {
         }`}
       >
         <div className="flex h-16 items-center gap-2 border-b border-slate-700 px-5">
+          <Link to="/" onClick={() => setSidebarOpen(false)} className="flex min-w-0 items-center gap-2 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-400" aria-label={`${displayName} – dashboard`}>
           <Package className="h-7 w-7 shrink-0 text-primary-400" />
           <div className="min-w-0">
             <span className="block truncate text-lg font-semibold leading-tight tracking-tight" title={displayName}>
@@ -90,15 +139,17 @@ export default function Layout() {
               <span className="block text-[11px] leading-tight text-slate-400">Inventory</span>
             )}
           </div>
+          </Link>
           <button
             className="ml-auto rounded p-1 hover:bg-slate-800 lg:hidden"
             onClick={() => setSidebarOpen(false)}
+            aria-label="Close menu"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+        <nav aria-label="Main" className="flex-1 space-y-1 overflow-y-auto p-3">
           {navItems
             .filter((item) => !item.adminOnly || user?.role === 'admin')
             .map(({ to, icon: Icon, label, badge }) => (
@@ -164,6 +215,7 @@ export default function Layout() {
           <button
             className="rounded-lg p-2 hover:bg-slate-100 lg:hidden"
             onClick={() => setSidebarOpen(true)}
+            aria-label="Open menu"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -176,11 +228,34 @@ export default function Layout() {
               <ArrowLeft className="h-4 w-4" /> Back
             </button>
           )}
-          <h1 className="hidden min-w-0 truncate text-sm font-medium text-slate-500 sm:block">
-            {companyName ? companyName : 'Local Inventory Manager'}
-            {siteLocation && <span className="font-normal text-slate-400"> · {siteLocation}</span>}
-          </h1>
+          {trail.length > 2 ? (
+            <Breadcrumbs trail={trail} />
+          ) : (
+            <p className="hidden min-w-0 truncate text-sm font-medium text-slate-500 sm:block">
+              {companyName ? companyName : 'Local Inventory Manager'}
+              {siteLocation && <span className="font-normal text-slate-400"> · {siteLocation}</span>}
+            </p>
+          )}
           <div className="ml-auto flex min-w-0 items-center gap-2">
+            {pendingWrites > 0 && (
+              <span role="status" className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600" title="Your last change is still being saved. Please keep this page open.">
+                <span className="h-3 w-3 animate-spin rounded-full border-2 border-primary-500 border-t-transparent" aria-hidden="true" />
+                <span className="hidden sm:inline">Saving…</span>
+                <span className="sr-only sm:hidden">Saving</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search (press / or Ctrl+K)"
+              aria-keyshortcuts="/ Control+K Meta+K"
+              title="Search items, events and screens  ( / )"
+              className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm text-slate-500 hover:bg-slate-100 sm:min-w-[11rem]"
+            >
+              <Search className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">Search…</span>
+              <kbd className="ml-auto hidden rounded border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-400 md:inline">{isMac() ? '⌘K' : 'Ctrl K'}</kbd>
+            </button>
             {canSwitch && (
               <label className="relative flex min-w-0 items-center" title="Switch site">
                 <span className="sr-only">Site</span>
@@ -213,13 +288,13 @@ export default function Layout() {
               </span>
             )}
             {!isHome && (
-              <button
-                onClick={() => navigate('/')}
+              <Link
+                to="/"
                 className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100"
                 title="Dashboard"
               >
                 <Home className="h-4 w-4" /> <span className="hidden sm:inline">Dashboard</span>
-              </button>
+              </Link>
             )}
           </div>
         </header>
@@ -250,20 +325,24 @@ export default function Layout() {
             <NavLink to="/profile" className="font-medium underline">Create them now</NavLink>
           </div>
         )}
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6">
+        <RouteEffects scroller={mainRef} focusTarget={mainRef} title={screenTitle} />
+        <main id="main-content" ref={mainRef} tabIndex={-1} className="flex-1 overflow-y-auto p-4 outline-none lg:p-6">
           {/* keyed on the site: switching site remounts the page, so every screen reloads for the new site.
               Nothing is rendered until the site is known, so no screen ever loads against a stale site. */}
           {siteReady ? (
-            <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center"><div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent" /></div>}>
-              <Outlet key={siteKey} />
+            <Suspense fallback={<PageSkeleton variant="list" />}>
+              <ErrorBoundary inline resetKey={location.pathname}>
+                <Outlet key={siteKey} />
+              </ErrorBoundary>
             </Suspense>
           ) : (
-            <div className="flex h-40 items-center justify-center" role="status" aria-label="Loading">
-              <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-500 border-t-transparent" />
-            </div>
+            <PageSkeleton variant="list" />
           )}
         </main>
       </div>
+      <CommandPalette open={searchOpen} onClose={closeSearch} />
+      <Toaster />
     </div>
+    </PageMetaContext.Provider>
   )
 }

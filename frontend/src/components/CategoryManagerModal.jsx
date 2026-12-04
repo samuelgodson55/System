@@ -3,6 +3,7 @@ import { Pencil, Trash2, Check, X, Plus } from 'lucide-react'
 import { api } from '../utils/api'
 import { useInventory } from '../context/InventoryContext'
 import Modal from './Modal'
+import { useConfirm } from './ConfirmProvider'
 
 /**
  * Fix or tidy categories: rename one (every item in it follows), fold a mistyped one into the
@@ -10,6 +11,7 @@ import Modal from './Modal'
  * history are never touched.
  */
 export default function CategoryManagerModal({ open, onClose, onRenamed }) {
+  const confirm = useConfirm()
   const { categoryRecords, refreshCategories } = useInventory()
   const [editingId, setEditingId] = useState(null)
   const [draft, setDraft] = useState('')
@@ -90,8 +92,8 @@ export default function CategoryManagerModal({ open, onClose, onRenamed }) {
     if (ok) setNewName('')
   }
 
-  const remove = (c) => {
-    if (!window.confirm(`Remove the empty category “${c.name}”?`)) return
+  const remove = async (c) => {
+    if (!(await confirm({ title: 'Remove this category?', message: `“${c.name}” is empty, so no items are affected.`, confirmLabel: 'Remove', tone: 'danger' }))) return
     run(() => api.deleteCategory(c.id), `Removed “${c.name}”.`)
   }
 

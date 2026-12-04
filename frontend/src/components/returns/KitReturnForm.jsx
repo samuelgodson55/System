@@ -3,6 +3,7 @@ import { RotateCcw, Minus, Plus } from 'lucide-react'
 import { useInventory } from '../../context/InventoryContext'
 import { useAuth } from '../../context/AuthContext'
 import SearchBar from '../SearchBar'
+import { enterFlow } from '../../hooks/useEnterFlow'
 
 /**
  * Return form for a kit: how many complete sets come back, plus a checklist of every
@@ -125,7 +126,7 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
   )
 
   return (
-    <form onSubmit={submit} className="space-y-4">
+    <form onSubmit={submit} onKeyDown={enterFlow} className="space-y-4">
       <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm">
         <p><span className="text-slate-500">Kit:</span> <strong>{kit.name}</strong></p>
         <p className="mt-1">

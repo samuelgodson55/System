@@ -1,24 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Download, FileText, Loader2 } from 'lucide-react'
 import { api } from '../utils/api'
-import { downloadBlob, exportToPDF } from '../utils/export'
-import ExportDialog from './ExportDialog'
+import { downloadBlob, exportRowsToXLSX, exportToPDF } from '../utils/export'
+import ExportButton from './ExportButton'
 import ColumnPicker from './ColumnPicker'
 import { getExportCatalog, loadSavedColumns, saveColumns } from '../utils/exportColumns'
+import { highlightsForServerReport } from '../utils/highlight'
+
+// Excel files are built in the browser from the server's rows; this is the most it asks for (CSV has no limit)
+const XLSX_ROW_LIMIT = 100000
 
 /**
- * CSV + PDF buttons for a server-built export dataset (see backend services/exports.js).
+ * A single Export button for a server-built export dataset (see backend services/exports.js).
+ * It opens a dialog to pick the file type:
  *  - CSV is streamed by the server (complete data, no row limit).
+ *  - Excel (.xlsx) is built from the same rows (up to 100,000 rows).
  *  - PDF is a downloadable report built from the same rows (capped by the server for speed).
- * `params` are the dataset's filters. `withRange` asks for a date range first.
+ * `params` are the dataset's filters. `withRange` adds a date range to the dialog.
  * `columns` (default on) shows a Columns picker; the choice is remembered per report. With no choice made,
  * CSV contains every column (as before) and PDF uses the report's tidier default set.
  */
 export default function ServerExportButtons({
   dataset, params = {}, title, withRange = false, rangeLabel, disabled = false, className = '', columns = true,
 }) {
-  const [dialog, setDialog] = useState(null) // 'csv' | 'pdf' | null
-  const [busy, setBusy] = useState('') // '' | 'csv' | 'pdf'
   const [error, setError] = useState('')
   const [meta, setMeta] = useState(null) // { columnDefs, pdfDefault } from the catalogue
   const [chosen, setChosen] = useState(null) // null = not customised
@@ -56,51 +59,54 @@ export default function ServerExportButtons({
     return keys && keys.length < allKeys.length ? { columns: keys.join(',') } : {}
   }
 
+  // Returns an error string to keep the dialog open (and show it); otherwise the dialog closes.
   const run = async (fmt, from, to) => {
-    // with a dialog the range comes from it; otherwise from the caller's params
+    // with a date range in the dialog it comes from there; otherwise from the caller's params
     const range = withRange ? { from: from || undefined, to: to || undefined } : { from: params.from, to: params.to }
-    setBusy(fmt)
     setError('')
     try {
       if (fmt === 'csv') {
         const { blob, filename } = await api.downloadExport(dataset, { ...params, ...columnParam('csv'), ...(withRange ? range : {}) })
         downloadBlob(blob, filename || `${dataset}.csv`)
-      } else {
-        const res = await api.getExportRows(dataset, { ...params, ...columnParam('pdf'), ...(withRange ? range : {}) })
-        if (!res.rows.length) {
-          setError('Nothing to export for these filters')
-          return
-        }
-        const keys = res.columns.map((c) => c.key)
-        await exportToPDF(
-          title || res.title,
-          res.columns.map((c) => c.label),
-          res.rows.map((r) => keys.map((k) => r[k])),
-          dataset,
-          { fromDate: range.from, toDate: range.to, summary: res.overview, filters: res.filters }
-        )
-        if (res.truncated) {
-          setError(`PDF shows the first ${res.cap.toLocaleString()} rows. Use CSV for everything.`)
-        }
+        return ''
       }
+      const isXlsx = fmt === 'xlsx'
+      const res = await api.getExportRows(dataset, {
+        ...params,
+        ...columnParam(isXlsx ? 'csv' : 'pdf'), // Excel carries every column, like CSV, unless the user picked some
+        ...(withRange ? range : {}),
+        ...(isXlsx ? { limit: XLSX_ROW_LIMIT } : {}),
+      })
+      if (!res.rows.length) return 'Nothing to export for these filters'
+      const keys = res.columns.map((c) => c.key)
+      const headers = res.columns.map((c) => c.label)
+      const rows = res.rows.map((r) => keys.map((k) => r[k]))
+      // colour what needs attention (low stock, open faults, returns...); never blocks the export
+      const highlights = highlightsForServerReport(dataset, keys, rows)
+      const meta = { fromDate: range.from, toDate: range.to, summary: res.overview, filters: res.filters, highlights }
+      if (isXlsx) {
+        if (!exportRowsToXLSX(title || res.title, headers, rows, dataset, meta)) return 'Could not create the Excel file. Try CSV instead.'
+        if (res.truncated) setError(`Excel shows the first ${res.cap.toLocaleString()} rows. Use CSV for everything.`)
+      } else {
+        await exportToPDF(title || res.title, headers, rows, dataset, meta)
+        if (res.truncated) setError(`PDF shows the first ${res.cap.toLocaleString()} rows. Use CSV for everything.`)
+      }
+      return ''
     } catch (e) {
-      setError(e.message || 'Export failed')
-    } finally {
-      setBusy('')
+      return e.message || 'Export failed'
     }
   }
-
-  const start = (fmt) => (withRange ? setDialog(fmt) : run(fmt))
 
   return (
     <div className={className}>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-secondary" disabled={disabled || !!busy} onClick={() => start('csv')}>
-          {busy === 'csv' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} CSV
-        </button>
-        <button type="button" className="btn-secondary" disabled={disabled || !!busy} onClick={() => start('pdf')}>
-          {busy === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />} PDF
-        </button>
+        <ExportButton
+          title={`Export ${title || dataset}`}
+          withRange={withRange}
+          rangeLabel={rangeLabel}
+          disabled={disabled}
+          onExport={run}
+        />
         {columns && meta && (
           <ColumnPicker
             columns={meta.columnDefs}
@@ -113,25 +119,16 @@ export default function ServerExportButtons({
       </div>
       {chosen ? (
         <p className="mt-1.5 text-xs text-slate-400">
-          Custom columns ({chosen.length} of {allKeys.length}) used for CSV and PDF.
+          Custom columns ({chosen.length} of {allKeys.length}) used for Excel, CSV and PDF.
         </p>
       ) : (
         meta?.pdfDefault && (
           <p className="mt-1.5 text-xs text-slate-400">
-            CSV has every column; PDF uses a compact set. Use Columns to choose your own.
+            CSV and Excel have every column; PDF uses a compact set. Use Columns to choose your own.
           </p>
         )
       )}
       {error && <p role="alert" className="mt-1.5 text-xs text-red-600">{error}</p>}
-      {withRange && (
-        <ExportDialog
-          format={dialog}
-          title={`Export ${title || dataset}`}
-          rangeLabel={rangeLabel}
-          onClose={() => setDialog(null)}
-          onConfirm={(from, to) => { run(dialog, from, to) }}
-        />
-      )}
     </div>
   )
 }
