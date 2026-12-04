@@ -13,6 +13,7 @@ import { listOutstanding } from '../services/outstanding.js'
 import { ensureRecipient } from '../services/recipients.js'
 import { bulkIssue, bulkReceive } from '../services/bulk.js'
 import { runOnce } from '../services/idempotency.js'
+import { reverseLedgerLines, MAX_UNDO_LINES } from '../services/undo.js'
 
 const router = Router()
 router.use(authenticate, requireSite)
@@ -23,10 +24,12 @@ router.param('itemId', siteItemParam)
 
 router.get('/', async (req, res) => {
   try {
-    const { itemId, eventId, type, from, to, topLevel, withTotal, search } = req.query
+    const { itemId, eventId, type, from, to, topLevel, withTotal, search, piece } = req.query
     if ((itemId && !isUuid(itemId)) || (eventId && !isUuid(eventId))) {
       return res.status(400).json({ error: 'Invalid id' })
     }
+    // piece: 'whole' = whole-kit lines only, or a kit component id = that piece only (item history filter)
+    if (piece && piece !== 'whole' && !isUuid(piece)) return res.status(400).json({ error: 'Invalid piece' })
     if (type && !['receive', 'issue', 'return'].includes(type)) {
       return res.status(400).json({ error: 'Invalid transaction type' })
     }
@@ -43,6 +46,8 @@ router.get('/', async (req, res) => {
     if (from) { conditions.push(`t.created_at >= $${i++}`); params.push(from) }
     // "to" is a whole calendar day: everything before the start of the NEXT day (the old "<= 23:59:59" dropped the last second)
     if (to) { conditions.push(`t.created_at < ($${i++}::date + 1)`); params.push(to) }
+    if (piece === 'whole') conditions.push('t.component_id IS NULL')
+    else if (piece) { conditions.push(`t.component_id = $${i++}`); params.push(piece) }
     if (topLevel) conditions.push('t.parent_txn_id IS NULL')
     // Optional free-text filter (item name / SKU / piece / vendor / recipient / notes / who recorded it).
     // `%`, `_` and `\` are escaped so they match literally.
@@ -88,7 +93,7 @@ router.get('/', async (req, res) => {
 })
 
 /**
- * Everything issued out on a given calendar day.
+ * Everything issued out on a given calendar day (`entries`), and what was returned that day (`returns`).
  * GET /api/transactions/daily?date=YYYY-MM-DD&tz=Area/City
  * `tz` is the viewer's IANA time zone so "a day" matches their local day.
  */
@@ -106,7 +111,9 @@ router.get('/daily', async (req, res) => {
       return res.status(400).json({ error: 'Unknown time zone' })
     }
 
-    const { rows } = await query(
+    // One query for both: issues (what the report has always listed) and returns (new, shown highlighted).
+    // Same joins, same day window and the same site rule for both.
+    const { rows: all } = await query(
       `SELECT t.*,
               i.name AS item_name, i.sku AS item_sku, i.item_type,
               u.abbreviation AS unit_abbr,
@@ -119,26 +126,30 @@ router.get('/daily', async (req, res) => {
        LEFT JOIN units u ON u.id = t.unit_id
        LEFT JOIN units bu ON bu.id = i.base_unit_id
        LEFT JOIN events e ON e.id = t.event_id
-       WHERE t.type = 'issue'
+       WHERE t.type IN ('issue', 'return')
          AND t.created_at >= ($1::date)::timestamp AT TIME ZONE $2
          AND t.created_at <  (($1::date + 1))::timestamp AT TIME ZONE $2
          AND i.site_id = $3
        ORDER BY t.created_at DESC, t.parent_txn_id NULLS FIRST, kc.position`,
       [date, tz, req.siteId]
     )
+    const shape = (r) => ({
+      ...mapTxn(r),
+      itemName: r.item_name,
+      itemSku: r.item_sku,
+      itemType: r.item_type,
+      unitAbbr: r.unit_abbr,
+      baseUnitAbbr: r.base_unit_abbr,
+      eventName: r.event_name,
+    })
 
     res.json({
       date,
       timezone: tz,
-      entries: rows.map((r) => ({
-        ...mapTxn(r),
-        itemName: r.item_name,
-        itemSku: r.item_sku,
-        itemType: r.item_type,
-        unitAbbr: r.unit_abbr,
-        baseUnitAbbr: r.base_unit_abbr,
-        eventName: r.event_name,
-      })),
+      // `entries` is unchanged: issue lines only, so older screens keep working exactly as before
+      entries: all.filter((r) => r.type === 'issue').map(shape),
+      // new and additive: stock returned the same day
+      returns: all.filter((r) => r.type === 'return').map(shape),
     })
   } catch (e) {
     console.error(e)
@@ -531,6 +542,7 @@ router.post('/', async (req, res) => {
         // Scale unit_quantity proportionally across slices when the client sent one.
         const totalBase = qty
         let firstRow = null
+        const allIds = []
         for (const slice of slices) {
           const sliceUnitQty = totalBase > QTY_EPSILON
             ? Math.round((unitQty * (slice.quantity / totalBase)) * 10000) / 10000
@@ -547,8 +559,10 @@ router.post('/', async (req, res) => {
             ]
           )
           if (!firstRow) firstRow = txnRes.rows[0]
+          allIds.push(txnRes.rows[0].id)
         }
-        return firstRow
+        // a return can be split over several ledger lines (one per original issue context): "Undo" needs all of them
+        return { ...firstRow, _ids: allIds }
       }
 
       let delta = 0
@@ -571,7 +585,8 @@ router.post('/', async (req, res) => {
       return txnRes.rows[0]
     })
 
-    res.status(201).json(mapTxn(result))
+    // `ids` = every ledger line this request wrote (a return can be split over several), for "Undo"
+    res.status(201).json({ ...mapTxn(result), ids: result._ids || [result.id] })
   } catch (e) {
     // Only messages written for the user are sent back; a database/driver error text stays in the log
     const known = e instanceof HttpError || (Number.isInteger(e.status) && e.status < 500)
@@ -580,46 +595,41 @@ router.post('/', async (req, res) => {
   }
 })
 
+/**
+ * "Undo" for the notice shown after a save: take back lines this request's user just recorded.
+ *  POST /undo  { ids: [uuid, ...] }   (everything the save returned: one id, or one per line of a batch)
+ * Only the person who recorded them (or an administrator), only within a few minutes, only plain items,
+ * and only while the history still allows it (see services/undo.js). All-or-nothing.
+ */
+router.post('/undo', async (req, res) => {
+  try {
+    const ids = req.body?.ids
+    if (!Array.isArray(ids) || !ids.length || !ids.every(isUuid)) {
+      return res.status(400).json({ error: 'ids must be a list of valid ids' })
+    }
+    if (ids.length > MAX_UNDO_LINES) return res.status(400).json({ error: `Too many lines (max ${MAX_UNDO_LINES})` })
+    const result = await withTransaction((client) =>
+      reverseLedgerLines(client, ids, { siteId: req.siteId, action: 'undo', actor: req.user })
+    )
+    res.json(result)
+  } catch (e) {
+    if (e instanceof HttpError || Number.isInteger(e.status)) return res.status(e.status).json({ error: e.message })
+    console.error(e)
+    res.status(500).json({ error: 'Failed to undo' })
+  }
+})
+
 // Deleting a ledger line must also undo its effect on stock, otherwise the
 // inventory no longer matches the history. Admin only; kit lines must be
-// corrected with a new transaction instead.
+// corrected with a new transaction instead. (Same checks as "Undo", without the time limit.)
 router.delete('/:id', requireAdmin, async (req, res) => {
   try {
-    await withTransaction(async (client) => {
-      const { rows } = await client.query('SELECT * FROM transactions WHERE id=$1 FOR UPDATE', [req.params.id])
-      if (!rows.length) throw new HttpError(404, 'Not found')
-      const t = rows[0]
-      const itemRes = await client.query('SELECT id, quantity, item_type, site_id FROM items WHERE id=$1 FOR UPDATE', [t.item_id])
-      const item = itemRes.rows[0]
-      // a ledger line belongs to its item's site; one from another site does not exist as far as this request is concerned
-      if (!item || item.site_id !== req.siteId) throw new HttpError(404, 'Not found')
-      if (item?.item_type === 'kit' || t.component_id || t.parent_txn_id) {
-        throw new HttpError(400, 'Kit transactions cannot be deleted – record a correcting transaction instead')
-      }
-      // Removing an issue that was already (partly) returned would leave those returns with nothing
-      // they were returned FROM: the person's balance goes negative (hidden by the "never below 0"
-      // rules) and stock gets the quantity back twice. The returns have to be deleted first.
-      if (t.type === 'issue' && t.recipient) {
-        const balance = await returnableBalance(client, t.item_id, t.recipient, t.department)
-        if (balance - Number(t.quantity) < -QTY_EPSILON) {
-          throw new HttpError(
-            409,
-            `${t.recipient} has already returned some of this issue. Delete the matching return entries first, then this one.`
-          )
-        }
-      }
-      if (item) {
-        const delta = t.type === 'issue' ? Number(t.quantity) : -Number(t.quantity)
-        if (Number(item.quantity) + delta < -QTY_EPSILON) {
-          throw new HttpError(409, 'Deleting this entry would make the stock negative')
-        }
-        await applyStockDelta(client, t.item_id, delta, { clampAtZero: true })
-      }
-      await client.query('DELETE FROM transactions WHERE id=$1', [t.id])
-    })
+    await withTransaction((client) =>
+      reverseLedgerLines(client, [req.params.id], { siteId: req.siteId, action: 'delete', actor: req.user })
+    )
     res.status(204).end()
   } catch (e) {
-    if (e instanceof HttpError) return res.status(e.status).json({ error: e.message })
+    if (e instanceof HttpError) return res.status(e.status).json({ error: e.status === 404 ? 'Not found' : e.message })
     console.error(e)
     res.status(500).json({ error: 'Failed to delete transaction' })
   }

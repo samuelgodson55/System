@@ -4,7 +4,8 @@
  *   GET /api/exports                      catalogue of datasets this user may export
  *   GET /api/exports/full                 whole database as JSON (admin) – portability, not a restore file
  *   GET /api/exports/:dataset?format=csv  download (default)
- *   GET /api/exports/:dataset?format=json { title, columns, rows, truncated } – used to build PDF reports
+ *   GET /api/exports/:dataset?format=json { title, columns, rows, truncated } – used to build PDF and Excel reports
+ *                                         optional &limit=N raises the row cap (PDF default 5,000; Excel asks for up to 100,000)
  *
  * Overview: both formats carry a short "overview" (headline figures + filters used). CSV puts it in a block of lines
  * above the table; pass overview=0 for a plain header + rows file. JSON returns it as { overview, filters }.
@@ -23,8 +24,10 @@ import {
 const router = Router()
 router.use(authenticate)
 
-// The PDF path loads rows into the browser, so it is capped; CSV and JSON-full are not.
+// The PDF / Excel paths load rows into the browser, so they are capped; CSV and JSON-full are not.
+// PDF keeps the default; Excel asks for more with ?limit=N (never above JSON_ROW_MAX).
 const JSON_ROW_CAP = 5000
+const JSON_ROW_MAX = 100000
 
 const slug = (s) =>
   String(s || '')
@@ -127,13 +130,15 @@ router.get('/:dataset', requireSite, async (req, res) => {
     audit(req, `${req.params.dataset} (${format}) site=${req.site?.name}`)
 
     if (format === 'json') {
+      const requested = Math.trunc(Number(req.query.limit))
+      const rowCap = Number.isFinite(requested) && requested > 0 ? Math.min(requested, JSON_ROW_MAX) : JSON_ROW_CAP
       const rows = []
       const all = [] // every row, so the overview is not limited by the PDF cap (the ledger streams and uses SQL instead)
       let truncated = false
       for await (const batch of batches) {
         if (!dataset.streams) all.push(...batch)
         for (const r of batch) {
-          if (rows.length >= JSON_ROW_CAP) { truncated = true; break }
+          if (rows.length >= rowCap) { truncated = true; break }
           rows.push(r)
         }
         if (truncated) break
@@ -147,7 +152,7 @@ router.get('/:dataset', requireSite, async (req, res) => {
         columns,
         rows,
         truncated,
-        cap: JSON_ROW_CAP,
+        cap: rowCap,
         overview,
         filters: describeFilters(dataset, params),
         generatedAt: new Date().toISOString(),

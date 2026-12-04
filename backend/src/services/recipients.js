@@ -13,6 +13,8 @@
  * no longer end up with two stock histories. To move someone, or to repair history that was
  * recorded under a wrong department, edit the recipient (see updateRecipient).
  *
+ * A whole department can be renamed (or folded into another) in one step: see renameDepartment.
+ *
  * Every writer takes the same advisory lock FIRST, before any item/ledger row locks.
  */
 import { pool } from '../db/pool.js'
@@ -271,4 +273,131 @@ export async function listDepartmentConflicts() {
     department: r.department || '',
     ledgerDepartments: r.ledger_departments,
   }))
+}
+
+const mapDept = (r) => ({ name: r.name, people: r.people, ledgerLines: r.ledger_lines })
+
+/**
+ * Every department in use, with how many saved people list it and how many ledger lines carry it.
+ * Departments are grouped case-insensitively (the same rule used everywhere else), shown under the
+ * most recently used spelling. Admin screens only.
+ */
+export async function listDepartments() {
+  const { rows } = await pool.query(
+    `WITH d AS (
+       SELECT btrim(department) AS dept, 1 AS people, 0 AS lines, updated_at AS seen
+       FROM recipients WHERE btrim(COALESCE(department, '')) <> ''
+       UNION ALL
+       SELECT btrim(department), 0, 1, created_at
+       FROM transactions WHERE btrim(COALESCE(department, '')) <> ''
+     )
+     SELECT (array_agg(dept ORDER BY seen DESC))[1] AS name,
+            SUM(people)::int AS people, SUM(lines)::int AS ledger_lines
+     FROM d GROUP BY lower(dept) ORDER BY lower((array_agg(dept ORDER BY seen DESC))[1])`
+  )
+  return rows.map(mapDept)
+}
+
+/**
+ * Rename a department for everyone in it at once.
+ *  - every saved person in it moves to the new name (their "usual department");
+ *  - every past issue/return line recorded under it is relabelled too, so what people hold stays
+ *    together (applyToHistory=false changes only the pick-list from now on);
+ *  - if the new name is already another department, merge=true is required: both are then combined
+ *    under the existing department's spelling (the 409 reply says how many people are involved);
+ *  - changing only the capitalisation/spacing of the same department is a plain rename.
+ * Text labels only: quantities, items, dates and stock levels are never touched. One transaction,
+ * so it is all-or-nothing, and it takes the same lock as every other recipient writer.
+ */
+export async function renameDepartment(client, body = {}, actor = 'Unknown') {
+  // `from` is matched exactly as stored (trimmed only): the list shows stored text, which may hold odd inner spacing
+  const from = String(body.from ?? '').trim()
+  let to = normName(body.to)
+  if (!from) throw new HttpError(400, 'Department to rename is required')
+  if (!to) throw new HttpError(400, 'New department name is required')
+  if (to.length > 120) throw new HttpError(400, 'Department must be 120 characters or fewer')
+  const applyToHistory = body.applyToHistory !== false
+
+  await client.query(LOCK_SQL)
+
+  const people = await client.query(
+    'SELECT id, name, department FROM recipients WHERE lower(btrim(department)) = lower($1) FOR UPDATE',
+    [from]
+  )
+  const ledger = await client.query(
+    `SELECT COUNT(*)::int AS n FROM transactions WHERE lower(btrim(department)) = lower($1)`,
+    [from]
+  )
+  if (people.rowCount === 0 && ledger.rows[0].n === 0) throw new HttpError(404, 'Department not found')
+
+  const sameDept = from.toLowerCase() === to.toLowerCase()
+  let merged = false
+  if (!sameDept) {
+    const clash = await client.query(
+      `SELECT dept, SUM(n)::int AS n FROM (
+         SELECT btrim(department) AS dept, COUNT(*) AS n FROM recipients WHERE lower(btrim(department)) = lower($1) GROUP BY 1
+         UNION ALL
+         SELECT btrim(department), COUNT(*) FROM transactions WHERE lower(btrim(department)) = lower($1) GROUP BY 1
+       ) x GROUP BY dept ORDER BY SUM(n) DESC`,
+      [to]
+    )
+    if (clash.rowCount > 0) {
+      if (!body.merge) {
+        const err = new HttpError(409, `“${clash.rows[0].dept}” is already a department`)
+        err.extra = { code: 'DEPARTMENT_EXISTS', existing: { name: clash.rows[0].dept } }
+        throw err
+      }
+      // re-use the existing spelling, so "plumbing" and "Plumbing" never split
+      const saved = await client.query(
+        `SELECT department FROM recipients WHERE lower(btrim(department)) = lower($1) ORDER BY updated_at DESC LIMIT 1`,
+        [to]
+      )
+      to = saved.rows[0]?.department?.trim() || clash.rows[0].dept
+      merged = true
+    }
+  }
+
+  const movedPeople = await client.query(
+    `UPDATE recipients SET department = $2, updated_at = NOW()
+     WHERE lower(btrim(department)) = lower($1) AND department IS DISTINCT FROM $2
+     RETURNING id, name, department`,
+    [from, to]
+  )
+  const linesByPerson = new Map()
+  let ledgerLines = 0
+  if (applyToHistory) {
+    const moved = await client.query(
+      `UPDATE transactions SET department = $2
+       WHERE lower(btrim(department)) = lower($1) AND department IS DISTINCT FROM $2
+       RETURNING recipient`,
+      [from, to]
+    )
+    ledgerLines = moved.rowCount
+    for (const r of moved.rows) {
+      const k = normName(r.recipient).toLowerCase()
+      linesByPerson.set(k, (linesByPerson.get(k) || 0) + 1)
+    }
+  }
+
+  // one audit row per affected person, same shape the single-person fixes already use
+  const audited = new Map(movedPeople.rows.map((p) => [p.name.toLowerCase(), p]))
+  if (linesByPerson.size) {
+    const named = await client.query('SELECT id, name FROM recipients WHERE lower(name) = ANY($1::text[])', [
+      [...linesByPerson.keys()],
+    ])
+    for (const p of named.rows) if (!audited.has(p.name.toLowerCase())) audited.set(p.name.toLowerCase(), p)
+  }
+  for (const p of audited.values()) {
+    await audit(client, {
+      recipient: p, action: 'department_rename', oldDepartment: from, newDepartment: to,
+      lines: linesByPerson.get(p.name.toLowerCase()) || 0, actor,
+    })
+  }
+
+  return {
+    department: to,
+    merged,
+    peopleUpdated: movedPeople.rowCount,
+    ledgerLinesUpdated: ledgerLines,
+  }
 }

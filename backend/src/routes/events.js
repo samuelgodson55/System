@@ -60,7 +60,7 @@ router.get('/', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   try {
-    const { rows } = await query('SELECT * FROM events WHERE id=$1', [req.params.id])
+    const { rows } = await query('SELECT * FROM events WHERE id=$1 AND site_id=$2', [req.params.id, req.siteId])
     if (!rows.length) return res.status(404).json({ error: 'Event not found' })
     res.json(mapEvent(rows[0]))
   } catch (e) {
@@ -73,9 +73,11 @@ router.get('/:id/transactions', async (req, res) => {
   try {
     const { rows } = await query(
       `SELECT t.*, kc.name AS component_name
-       FROM transactions t LEFT JOIN kit_components kc ON kc.id = t.component_id
-       WHERE t.event_id=$1 ORDER BY t.created_at DESC LIMIT 5000`,
-      [req.params.id]
+       FROM transactions t
+       JOIN events e ON e.id = t.event_id AND e.site_id = $2
+       LEFT JOIN kit_components kc ON kc.id = t.component_id
+       WHERE t.event_id=$1 ORDER BY t.created_at DESC, t.id LIMIT 5000`,
+      [req.params.id, req.siteId]
     )
     res.json(rows.map(mapTxn))
   } catch (e) {

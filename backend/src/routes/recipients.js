@@ -5,6 +5,7 @@ import { uuidParam } from '../middleware/validate.js'
 import { HttpError } from '../services/kits.js'
 import {
   syncRecipientsFromLedger, listRecipients, updateRecipient, recipientLedgerDepartments, listDepartmentConflicts,
+  listDepartments, renameDepartment,
 } from '../services/recipients.js'
 
 const router = Router()
@@ -34,6 +35,28 @@ router.get('/conflicts', async (_req, res) => {
     res.json(await listDepartmentConflicts())
   } catch (e) {
     fail(res, e, 'Failed to check recipients')
+  }
+})
+
+/** GET /api/recipients/departments → [{ name, people, ledgerLines }]  (admin: counts span all sites) */
+router.get('/departments', requireAdmin, async (_req, res) => {
+  try {
+    await syncRecipientsFromLedger()
+    res.json(await listDepartments())
+  } catch (e) {
+    fail(res, e, 'Failed to load departments')
+  }
+})
+
+/**
+ * POST /api/recipients/departments/rename { from, to, merge?, applyToHistory? }   (admin only)
+ * Renames a department for every person in it and on their past records, in one transaction.
+ */
+router.post('/departments/rename', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction((c) => renameDepartment(c, req.body || {}, req.user?.name || 'Unknown')))
+  } catch (e) {
+    fail(res, e, 'Failed to rename department')
   }
 })
 

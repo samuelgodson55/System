@@ -123,6 +123,18 @@ if (['1', 'true'].includes(String(process.env.SERVE_FRONTEND || '').toLowerCase(
     console.error(`FATAL: SERVE_FRONTEND is on but ${indexFile} does not exist (was the frontend built?)`)
     process.exit(1)
   }
+  // Canonical addresses: "/inventory/" -> "/inventory", "/index.html" -> "/" (permanent redirects, query kept).
+  app.use((req, res, next) => {
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) return next()
+    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+    if (req.path === '/index.html') return res.redirect(301, `/${qs}`)
+    if (req.path.length > 1 && req.path.endsWith('/')) {
+      const clean = req.path.replace(/\/+$/, '')
+      // never redirect to "//host" style targets
+      if (clean.startsWith('/') && !clean.startsWith('//')) return res.redirect(301, `${clean || '/'}${qs}`)
+    }
+    next()
+  })
   app.use(
     express.static(FRONTEND_DIR, {
       index: false,
@@ -136,7 +148,12 @@ if (['1', 'true'].includes(String(process.env.SERVE_FRONTEND || '').toLowerCase(
   )
   // Single-page-app fallback: any other GET that is not the API gets the page shell. It must never be
   // cached, or an old index.html would point at hashed files that no longer exist after a release.
-  app.get('*', (_req, res) => {
+  app.get('*', (req, res) => {
+    // A missing FILE (old hashed asset, favicon…) is a real 404: answering with the HTML shell makes the
+    // browser try to run it as a script and hides the actual problem.
+    if (req.path.startsWith('/assets/') || /\.(js|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|txt|xml|json|webmanifest)$/i.test(req.path)) {
+      return res.status(404).type('text/plain').send('Not found')
+    }
     res.setHeader('Cache-Control', 'no-cache')
     res.sendFile(indexFile)
   })
