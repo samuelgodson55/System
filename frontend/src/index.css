@@ -1,0 +1,187 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scrollbar-gutter: stable;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-slate-50 text-slate-800 antialiased;
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  ::selection { @apply bg-primary-100 text-primary-900; }
+  /* one consistent keyboard-focus ring everywhere (mouse clicks do not show it) */
+  :focus-visible { @apply outline-none ring-2 ring-primary-500 ring-offset-1; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible { @apply ring-0 ring-offset-0; }
+  /* calm, thin scrollbars */
+  * { scrollbar-width: thin; scrollbar-color: theme('colors.slate.300') transparent; }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-thumb { @apply rounded-full bg-slate-300; }
+  *::-webkit-scrollbar-thumb:hover { @apply bg-slate-400; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  /* numbers line up in columns */
+  table { font-variant-numeric: tabular-nums; }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-primary-600 text-white shadow-sm hover:bg-primary-700 active:bg-primary-800 focus:ring-primary-500;
+  }
+  .btn-secondary {
+    @apply btn border border-slate-300 bg-white text-slate-700 shadow-sm hover:bg-slate-50 hover:border-slate-400 focus:ring-primary-500;
+  }
+  .btn-danger {
+    @apply btn bg-red-600 text-white shadow-sm hover:bg-red-700 focus:ring-red-500;
+  }
+  .btn-ghost {
+    @apply btn text-slate-600 hover:bg-slate-100 focus:ring-slate-400;
+  }
+  /* after the variants on purpose: each variant re-applies .btn, which would otherwise win */
+  .btn-sm { @apply gap-1.5 px-2.5 py-1.5 text-xs; }
+  .input {
+    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition-colors placeholder:text-slate-400 hover:border-slate-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500;
+  }
+  .card {
+    @apply rounded-xl border border-slate-200 bg-white shadow-sm;
+  }
+
+  /* ---- page structure: every screen uses the same header, so titles never jump around ---- */
+  .page-header { @apply flex flex-wrap items-start justify-between gap-x-4 gap-y-3; }
+  .page-title { @apply text-2xl font-semibold tracking-tight text-slate-900; }
+  .page-subtitle { @apply mt-1 max-w-2xl text-sm text-slate-500; }
+  .page-actions { @apply flex flex-wrap items-center gap-2; }
+
+  /* ---- sections inside a card ---- */
+  .card-header { @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-slate-100 px-5 py-3.5; }
+  .card-title { @apply text-sm font-semibold text-slate-900; }
+  .card-link { @apply whitespace-nowrap rounded text-sm font-medium text-primary-700 hover:text-primary-800 hover:underline; }
+
+  /* ---- small labels above fields and groups ---- */
+  .form-label { @apply mb-1 block text-sm font-medium text-slate-700; }
+  .eyebrow { @apply text-xs font-semibold uppercase tracking-wider text-slate-400; }
+
+  /* ---- tables: one look for every list ---- */
+  .table-wrap { @apply overflow-x-auto; }
+  .table-clean { @apply w-full text-left text-sm; }
+  .table-clean thead th { @apply whitespace-nowrap border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500; }
+  .table-clean tbody td { @apply px-4 py-3; }
+  .table-clean tbody tr { @apply border-b border-slate-100 last:border-0 hover:bg-slate-50/70; }
+
+  /* ---- tabs (underline style) ---- */
+  .tab-list { @apply flex gap-1 overflow-x-auto border-b border-slate-200; }
+  .tab { @apply -mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-800; }
+  .tab-active { @apply border-primary-600 text-primary-700 hover:border-primary-600 hover:text-primary-700; }
+
+  /* ---- notices ---- */
+  .notice { @apply flex items-start gap-3 rounded-lg border px-4 py-3 text-sm; }
+  .notice-info { @apply notice border-sky-200 bg-sky-50 text-sky-900; }
+  .notice-warning { @apply notice border-amber-200 bg-amber-50 text-amber-900; }
+  .notice-error { @apply notice border-red-200 bg-red-50 text-red-800; }
+  .notice-success { @apply notice border-emerald-200 bg-emerald-50 text-emerald-900; }
+  /* inline validation: red = must be fixed, amber = allowed but worth a second look */
+  .input-error {
+    @apply border-red-400 bg-red-50/40 focus:border-red-500 focus:ring-red-500;
+  }
+  .input-warning {
+    @apply border-amber-400 focus:border-amber-500 focus:ring-amber-500;
+  }
+  .badge {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+}
+
+
+/* ---- notices (Toaster) ---- */
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(0.5rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes toast-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.toast-in { animation: toast-in 160ms ease-out; }
+.toast-bar { animation-name: toast-bar; animation-timing-function: linear; animation-fill-mode: forwards; }
+
+/* people who ask their system for less motion get no sliding / shrinking bars / pulsing placeholders */
+@media (prefers-reduced-motion: reduce) {
+  .toast-in { animation: none; }
+  .toast-bar { display: none; }
+}
+
+
+/* ---- existing tables pick up the same polish without touching every page ---- */
+main table > thead > tr > th {
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+main table > tbody > tr { transition: background-color 120ms ease; }
+main table > tbody > tr:hover { background-color: rgb(248 250 252 / 0.8); }
+
+/* the page body fades in briefly so screens change calmly instead of snapping */
+@keyframes page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.page-in { animation: page-in 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .page-in { animation: none; } }
+@media print { aside, header { display: none !important; } }
+
+
+/* =====================================================================================================
+   Phones and tablets
+   ===================================================================================================== */
+
+/* The app shell fills the VISIBLE screen. 100vh on a phone includes the area behind the browser's address
+   bar, which pushed the bottom of every page off screen; dvh follows the bar as it shows and hides. */
+.app-shell { height: 100vh; height: 100dvh; }
+
+/* Notches / rounded corners / the home-indicator bar (only has an effect with viewport-fit=cover) */
+.safe-bottom { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
+.safe-x { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+
+/* iOS Safari zooms the whole page when a field under 16px gets focus, and never zooms back.
+   Fields are therefore 16px on phones (the higher specificity beats .input and text-sm). */
+@media (max-width: 639px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Fingers need bigger targets than a mouse: at least ~40px on touch screens */
+@media (pointer: coarse) {
+  .btn { min-height: 2.5rem; }
+  .btn-sm { min-height: 2.25rem; }
+  .input { min-height: 2.5rem; }
+  .tab { min-height: 2.75rem; }
+  /* small icon-only buttons inside tables (edit / delete / issue): they carry p-1.5 */
+  main table a[title][class~="p-1.5"], main table button[title][class~="p-1.5"] { min-width: 2.25rem; min-height: 2.25rem; display: inline-flex; align-items: center; justify-content: center; }
+}
+
+/* ---- "stacked" tables: on a phone each row becomes a small card instead of a table wider than the screen.
+   Opt in with className="table-stack"; give each <td> data-label="Column name" (shown in front of the value),
+   data-primary on the cell that is the row's title and data-actions on the buttons cell. ---- */
+@media (max-width: 639px) {
+  .table-stack, .table-stack tbody { display: block; width: 100%; }
+  .table-stack thead { display: none; }
+  .table-stack tr {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem;
+    padding: 0.75rem 1rem; border-bottom: 1px solid rgb(241 245 249);
+  }
+  .table-stack tr:last-child { border-bottom: 0; }
+  .table-stack td { display: flex; align-items: baseline; gap: 0.4rem; padding: 0 !important; text-align: left !important; min-width: 0; }
+  .table-stack td:empty { display: none; }
+  .table-stack td[data-label]::before {
+    content: attr(data-label); font-size: 0.6875rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.04em; color: rgb(148 163 184); white-space: nowrap;
+  }
+  .table-stack td[data-primary] { flex: 1 1 100%; font-size: 1rem; font-weight: 500; order: -1; }
+  .table-stack td[data-actions] { flex: 1 1 100%; justify-content: flex-end; border-top: 1px solid rgb(241 245 249); padding-top: 0.5rem !important; margin-top: 0.25rem; }
+}
