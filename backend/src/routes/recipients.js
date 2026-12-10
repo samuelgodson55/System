@@ -1,0 +1,169 @@
+import { Router } from 'express'
+import { withTransaction } from '../db/pool.js'
+import { authenticate, requireAdmin } from '../middleware/auth.js'
+import { uuidParam, isUuid } from '../middleware/validate.js'
+import { recordAudit, diffFields, listFields } from '../services/audit.js'
+import { HttpError } from '../services/kits.js'
+import {
+  syncRecipientsFromLedger, listRecipients, updateRecipient, recipientLedgerDepartments, listDepartmentConflicts,
+  listDepartments, renameDepartment, listPeople, listDuplicatePeople, mergeRecipients,
+} from '../services/recipients.js'
+
+const router = Router()
+router.use(authenticate)
+router.param('id', uuidParam)
+
+function fail(res, e, fallback) {
+  if (e instanceof HttpError) return res.status(e.status).json({ error: e.message, ...(e.extra || {}) })
+  console.error(e)
+  return res.status(500).json({ error: fallback })
+}
+
+/** GET /api/recipients?search= → [{ id, name, department }]  (A–Z) */
+router.get('/', async (req, res) => {
+  try {
+    await syncRecipientsFromLedger()
+    res.json(await listRecipients({ search: req.query.search, limit: req.query.limit }))
+  } catch (e) {
+    fail(res, e, 'Failed to load recipients')
+  }
+})
+
+/** GET /api/recipients/conflicts → people whose records sit under more than one department */
+router.get('/conflicts', async (_req, res) => {
+  try {
+    await syncRecipientsFromLedger()
+    res.json(await listDepartmentConflicts())
+  } catch (e) {
+    fail(res, e, 'Failed to check recipients')
+  }
+})
+
+/** GET /api/recipients/departments → [{ name, people, ledgerLines }]  (admin: counts span all sites) */
+router.get('/departments', requireAdmin, async (_req, res) => {
+  try {
+    await syncRecipientsFromLedger()
+    res.json(await listDepartments())
+  } catch (e) {
+    fail(res, e, 'Failed to load departments')
+  }
+})
+
+/**
+ * POST /api/recipients/departments/rename { from, to, merge?, applyToHistory? }   (admin only)
+ * Renames a department for every person in it and on their past records, in one transaction.
+ */
+router.post('/departments/rename', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const out = await renameDepartment(c, req.body || {})
+      const from = String(req.body?.from ?? '').trim()
+      await recordAudit(c, req, {
+        action: 'department.renamed', entityType: 'department', entityId: out.department, entityLabel: out.department,
+        summary: out.merged
+          ? `Merged the department "${from}" into "${out.department}"`
+          : `Renamed the department "${from}" to "${out.department}"`,
+        changes: { Name: { from, to: out.department } },
+        details: {
+          merged: out.merged, people: out.people, peopleUpdated: out.peopleUpdated, ledgerLinesUpdated: out.ledgerLinesUpdated,
+          appliedToHistory: req.body?.applyToHistory !== false,
+        },
+      })
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to rename department')
+  }
+})
+
+/** GET /api/recipients/people → [{ id, name, department, lines }]  (admin: line counts span all sites) */
+router.get('/people', requireAdmin, async (_req, res) => {
+  try {
+    await syncRecipientsFromLedger()
+    res.json(await listPeople())
+  } catch (e) {
+    fail(res, e, 'Failed to load people')
+  }
+})
+
+/** GET /api/recipients/duplicates → [{ reason, people: [{ id, name, department, lines }] }]  (admin) */
+router.get('/duplicates', requireAdmin, async (_req, res) => {
+  try {
+    await syncRecipientsFromLedger()
+    res.json(await listDuplicatePeople())
+  } catch (e) {
+    fail(res, e, 'Failed to look for duplicate people')
+  }
+})
+
+/**
+ * POST /api/recipients/merge { intoId, fromIds[], applyToHistory? }   (admin only)
+ * Folds duplicate people into one: their past records move to the kept person's name.
+ */
+router.post('/merge', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const ids = [req.body?.intoId, ...(Array.isArray(req.body?.fromIds) ? req.body.fromIds : [])]
+      const names = ids.every(isUuid)
+        ? (await c.query('SELECT id, name FROM recipients WHERE id = ANY($1::uuid[])', [ids])).rows
+        : []
+      const out = await mergeRecipients(c, req.body || {})
+      const merged = names.filter((n) => n.id !== req.body.intoId).map((n) => n.name)
+      await recordAudit(c, req, {
+        action: 'recipient.merged', entityType: 'recipient', entityId: out.recipient.id, entityLabel: out.recipient.name,
+        summary: `Merged ${merged.length ? merged.map((n) => `"${n}"`).join(', ') : `${out.merged} duplicate(s)`} into "${out.recipient.name}"`,
+        details: {
+          kept: out.recipient.name, mergedPeople: merged, ledgerLinesUpdated: out.ledgerLinesUpdated,
+          appliedToHistory: req.body?.applyToHistory !== false,
+        },
+      })
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to merge people')
+  }
+})
+
+/** GET /api/recipients/:id/usage → which departments this person's records are filed under */
+// ledger counts across ALL sites: admin only (staff only need the company-wide name list above)
+router.get('/:id/usage', requireAdmin, async (req, res) => {
+  try {
+    res.json(await recipientLedgerDepartments(req.params.id))
+  } catch (e) {
+    fail(res, e, 'Failed to load recipient records')
+  }
+})
+
+/**
+ * PUT /api/recipients/:id { name?, department?, applyToHistory?, merge? }   (admin only: it can rewrite past records)
+ * A changed department is also applied to the person's past records unless applyToHistory=false.
+ * New recipients are added automatically when stock is issued to them, so there is no POST.
+ */
+router.put('/:id', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const prev = (await c.query('SELECT name, department FROM recipients WHERE id = $1', [req.params.id])).rows[0]
+      const out = await updateRecipient(c, req.params.id, req.body || {})
+      const changes = diffFields(prev, out.recipient, ['name', 'department'], { name: 'Name', department: 'Department' })
+      // a "fix history" save can rewrite ledger lines while the saved name / department stay the same
+      if (prev && (out.merged || Object.keys(changes).length || out.ledgerLinesUpdated > 0)) {
+        await recordAudit(c, req, {
+          action: out.merged ? 'recipient.merged' : 'recipient.updated', entityType: 'recipient',
+          entityId: out.recipient.id, entityLabel: out.recipient.name,
+          summary: out.merged
+            ? `Merged "${prev.name}" into "${out.recipient.name}"`
+            : Object.keys(changes).length
+              ? `Edited the recipient "${prev.name}": ${listFields(changes).toLowerCase()} changed`
+              : `Corrected ${out.ledgerLinesUpdated} history line(s) of the recipient "${prev.name}"`,
+          changes: out.merged ? { Name: { from: prev.name, to: out.recipient.name } } : changes,
+          details: { ledgerLinesUpdated: out.ledgerLinesUpdated, appliedToHistory: req.body?.applyToHistory !== false },
+        })
+      }
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to update recipient')
+  }
+})
+
+export default router
