@@ -21,6 +21,7 @@ const UnitsPage = lazy(() => import('./pages/UnitsPage'))
 const EventsPage = lazy(() => import('./pages/EventsPage'))
 const EventDetail = lazy(() => import('./pages/EventDetail'))
 const EventPlanner = lazy(() => import('./pages/EventPlanner'))
+const ActivationSheets = lazy(() => import('./pages/ActivationSheets'))
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage'))
 const BackupPage = lazy(() => import('./pages/BackupPage'))
 const ProfilePage = lazy(() => import('./pages/ProfilePage'))
@@ -99,6 +100,7 @@ export default function App() {
         <Route path="events" element={<EventsPage />} />
         <Route path="events/:id" element={<EventDetail />} />
         <Route path="planner" element={<RequireNotManager><EventPlanner /></RequireNotManager>} />
+        <Route path="activation" element={<RequireNotManager><ActivationSheets /></RequireNotManager>} />
         <Route path="activity" element={<ActivityPage />} />
         <Route path="faults" element={<FaultsPage />} />
         <Route path="recovered-parts" element={<ReplacedParts />} />
