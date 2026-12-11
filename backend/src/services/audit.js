@@ -94,6 +94,7 @@ export const ACTIONS = {
   'settings.branding_updated': A('settings', 'Company branding changed'),
   'settings.cleaning_plan_saved': A('settings', 'Event-planner cleaning plan saved'),
   'settings.cleaning_plan_removed': A('settings', 'Event-planner cleaning plan removed'),
+  'planner.activation_sheet_deleted': A('events', 'Event activation sheet deleted'),
   // backups & data
   'backup.created': A('backups', 'Backup created'),
   'backup.uploaded': A('backups', 'Backup uploaded'),

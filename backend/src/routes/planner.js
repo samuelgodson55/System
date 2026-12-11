@@ -16,8 +16,16 @@
  *   GET    /api/planner/cleaning-plan/template   admin: the built-in WSC plan, to review and save
  *   PUT    /api/planner/cleaning-plan            admin: save the plan { plan, expectedUpdatedAt? }
  *   DELETE /api/planner/cleaning-plan            admin: remove the plan
+ *
+ * Activation sheets (the form the event team sends before an event, see services/activationSheet.js). Stored per site as
+ * one JSON value in app_settings, like the cleaning plan: no new table or column, so nothing a restored backup could trip over.
+ *   GET    /api/planner/activation-sheets            this site's sheets (newest first)
+ *   POST   /api/planner/activation-sheets            { sheet }                         create
+ *   PUT    /api/planner/activation-sheets/:sheetId   { sheet, expectedUpdatedAt? }     replace (409 if someone saved since)
+ *   DELETE /api/planner/activation-sheets/:sheetId   remove
  */
 import { Router } from 'express'
+import { randomUUID } from 'node:crypto'
 import { query, withTransaction } from '../db/pool.js'
 import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { requireSite, siteEventParam } from '../middleware/site.js'
@@ -26,6 +34,7 @@ import { hasEventPhaseColumn } from '../services/eventPhase.js'
 import { recordAudit } from '../services/audit.js'
 import { WSC_CLEANING_PLAN } from '../services/cleaningPlanTemplate.js'
 import { computeCleaning, matchVenue, readPlan, LIMITS as PLAN_LIMITS } from '../services/cleaningPlan.js'
+import { LIMITS as SHEET_LIMITS, readSheet, readStore, serialiseStore } from '../services/activationSheet.js'
 import { cachedAccuracy, consumableForecast, crewForecast, readCrew, readEventTimes, readPhases, splitUsageByPhase, MAX_PHASE_HOURS, PHASE_KEYS } from '../services/forecast.js'
 
 const router = Router()
@@ -391,6 +400,119 @@ router.delete('/cleaning-plan', requireAdmin, async (req, res) => {
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Failed to remove the cleaning plan' })
+  }
+})
+
+// ---- activation sheets -----------------------------------------------------------------------------------------
+// One row per site (key 'activation_<siteId>', 47 characters: the key column holds 60). Every write locks that row, so two
+// people saving at once cannot lose each other's sheet. Entries this version cannot read are carried along untouched, and a
+// stored value that is not a sheet document at all is never overwritten (the request is refused instead).
+const sheetKey = (siteId) => `activation_${siteId}`
+const sortNewest = (a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+
+async function lockStore(client, siteId) {
+  await client.query(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, '', NOW()) ON CONFLICT (key) DO NOTHING`,
+    [sheetKey(siteId)]
+  )
+  const { rows } = await client.query('SELECT value FROM app_settings WHERE key = $1 FOR UPDATE', [sheetKey(siteId)])
+  return readStore(rows[0]?.value)
+}
+const saveStore = (client, siteId, rawSheets) =>
+  client.query('UPDATE app_settings SET value = $2, updated_at = NOW() WHERE key = $1', [sheetKey(siteId), serialiseStore(rawSheets)])
+
+async function eventInSite(client, eventId, siteId) {
+  if (!eventId) return true
+  const r = await client.query('SELECT 1 FROM events WHERE id = $1 AND site_id = $2', [eventId, siteId])
+  return r.rows.length > 0
+}
+
+router.get('/activation-sheets', async (req, res) => {
+  try {
+    const { rows } = await query('SELECT value FROM app_settings WHERE key = $1', [sheetKey(req.siteId)])
+    const store = readStore(rows[0]?.value)
+    res.json({ sheets: store.sheets.sort(sortNewest), unreadable: store.unreadable, limit: SHEET_LIMITS.sheets })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to load the activation sheets' })
+  }
+})
+
+router.post('/activation-sheets', async (req, res) => {
+  try {
+    const r = readSheet(req.body?.sheet)
+    if (r.error) return res.status(400).json({ error: r.error })
+    const out = await withTransaction(async (client) => {
+      if (!(await eventInSite(client, r.value.eventId, req.siteId))) return { status: 404, error: 'The linked event was not found' }
+      const store = await lockStore(client, req.siteId)
+      if (store.unreadable) return { status: 409, error: 'The saved activation sheets could not be read, so nothing was changed. Ask an administrator to check the stored data.' }
+      if (store.rawSheets.length >= SHEET_LIMITS.sheets) return { status: 409, error: `A site can keep up to ${SHEET_LIMITS.sheets} activation sheets. Delete old ones first.` }
+      const now = new Date().toISOString()
+      const sheet = { id: randomUUID(), createdAt: now, updatedAt: now, createdBy: String(req.user?.name || req.user?.username || '').slice(0, 80), ...r.value }
+      await saveStore(client, req.siteId, [...store.rawSheets, sheet])
+      return { sheet }
+    })
+    if (out.error) return res.status(out.status).json({ error: out.error })
+    res.status(201).json(out.sheet)
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to save the activation sheet' })
+  }
+})
+
+router.put('/activation-sheets/:sheetId', async (req, res) => {
+  try {
+    const sheetId = String(req.params.sheetId)
+    if (!isUuid(sheetId)) return res.status(404).json({ error: 'Activation sheet not found' })
+    const body = req.body || {}
+    const r = readSheet(body.sheet)
+    if (r.error) return res.status(400).json({ error: r.error })
+    const out = await withTransaction(async (client) => {
+      if (!(await eventInSite(client, r.value.eventId, req.siteId))) return { status: 404, error: 'The linked event was not found' }
+      const store = await lockStore(client, req.siteId)
+      if (store.unreadable) return { status: 409, error: 'The saved activation sheets could not be read, so nothing was changed. Ask an administrator to check the stored data.' }
+      const at = store.rawSheets.findIndex((x) => x?.id === sheetId)
+      if (at < 0) return { status: 404, error: 'Activation sheet not found (it may have been deleted)' }
+      const cur = store.rawSheets[at]
+      if (body.expectedUpdatedAt && cur.updatedAt && new Date(body.expectedUpdatedAt).getTime() !== new Date(cur.updatedAt).getTime()) {
+        return { status: 409, error: 'This sheet was changed by someone else. Reload it and apply your changes again.' }
+      }
+      const sheet = { id: sheetId, createdAt: cur.createdAt || null, createdBy: cur.createdBy || '', updatedAt: new Date().toISOString(), ...r.value }
+      const next = store.rawSheets.slice()
+      next[at] = sheet
+      await saveStore(client, req.siteId, next)
+      return { sheet }
+    })
+    if (out.error) return res.status(out.status).json({ error: out.error })
+    res.json(out.sheet)
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to save the activation sheet' })
+  }
+})
+
+router.delete('/activation-sheets/:sheetId', async (req, res) => {
+  try {
+    const sheetId = String(req.params.sheetId)
+    if (!isUuid(sheetId)) return res.status(404).json({ error: 'Activation sheet not found' })
+    const out = await withTransaction(async (client) => {
+      const store = await lockStore(client, req.siteId)
+      if (store.unreadable) return { status: 409, error: 'The saved activation sheets could not be read, so nothing was changed.' }
+      const gone = store.rawSheets.find((x) => x?.id === sheetId)
+      if (!gone) return { status: 404, error: 'Activation sheet not found (it may already have been deleted)' }
+      await saveStore(client, req.siteId, store.rawSheets.filter((x) => x?.id !== sheetId))
+      await recordAudit(client, req, {
+        action: 'planner.activation_sheet_deleted', entityType: 'settings', entityId: sheetId,
+        entityLabel: `Activation sheet: ${String(gone.title || '').slice(0, 120)}`,
+        summary: `Deleted the activation sheet "${String(gone.title || '').slice(0, 120)}"`,
+      })
+      return { removed: true }
+    })
+    if (out.error) return res.status(out.status).json({ error: out.error })
+    res.json({ removed: true })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to delete the activation sheet' })
   }
 })
 
