@@ -46,6 +46,7 @@ const SCREEN_KEYWORDS = {
   '/units': 'measure conversion pack',
   '/events': 'jobs bookings',
   '/planner': 'event planner predict forecast manpower consumables email attendance',
+  '/activation': 'activation sheet event run sheet power security call time facility checklist',
   '/activity': 'log history transactions audit',
   '/faults': 'faulty broken damaged repair issues',
   '/stock-count': 'stocktake stock take physical count month end variance reconcile audit',

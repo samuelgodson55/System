@@ -30,6 +30,7 @@ import {
   Building2,
   Compass,
   Recycle,
+  FileText,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useBranding } from '../context/BrandingContext'
@@ -72,6 +73,7 @@ const navGroups = [
     items: [
       { to: '/events', icon: Calendar, label: 'Events' },
       { to: '/planner', icon: ClipboardList, label: 'Event Planner', tag: 'Beta', hideFromManager: true },
+      { to: '/activation', icon: FileText, label: 'Activation Sheets', hideFromManager: true },
     ],
   },
   {
@@ -428,7 +430,7 @@ export default function Layout() {
           </div>
         )}
         <RouteEffects scroller={mainRef} focusTarget={mainRef} title={screenTitle} />
-        <main id="main-content" ref={mainRef} tabIndex={-1} className="safe-bottom flex-1 overflow-y-auto p-4 outline-none sm:p-6 sm:pb-6 lg:px-8 lg:py-7">
+        <main id="main-content" ref={mainRef} tabIndex={-1} className="safe-bottom relative flex-1 overflow-y-auto p-4 outline-none sm:p-6 sm:pb-6 lg:px-8 lg:py-7">
           {/* keyed on the site: switching site remounts the page, so every screen reloads for the new site.
               Nothing is rendered until the site is known, so no screen ever loads against a stale site. */}
           {siteReady ? (

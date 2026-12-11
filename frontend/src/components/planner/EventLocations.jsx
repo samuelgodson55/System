@@ -36,7 +36,7 @@ export default function EventLocations({ plan, selected, onChange, venueText, on
             <label
               key={l.id}
               title={l.note || undefined}
-              className={`inline-flex cursor-pointer select-none items-center rounded-full px-3 py-1 text-sm ring-1 focus-within:ring-2 focus-within:ring-primary-500 ${
+              className={`relative inline-flex cursor-pointer select-none items-center rounded-full px-3 py-1 text-sm ring-1 focus-within:ring-2 focus-within:ring-primary-500 ${
                 checked ? 'bg-primary-600 text-white ring-primary-600' : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
               }`}
             >
