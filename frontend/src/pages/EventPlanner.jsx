@@ -12,6 +12,7 @@ import EventLocations from '../components/planner/EventLocations'
 import CleaningDeployment from '../components/planner/CleaningDeployment'
 import CleaningPlanEditor from '../components/planner/CleaningPlanEditor'
 import { breakdownLines, cleanersFor, venueFromLocations } from '../utils/cleaningPlan'
+import { takeHandoff } from '../utils/activationSheet'
 import { baseAbbr, fmtQty } from '../utils/units'
 import {
   CREW_FIELDS,
@@ -313,6 +314,32 @@ function PlanTab({ events, actuals, onGoRecord }) {
   const live = useRef({ calc: null, cleanersFrom: null }) // latest values for the async Calculate
   live.current = { calc, cleanersFrom }
 
+  // Opened from an activation sheet ("Plan this in the Event Planner"): fill the boxes once. Nothing is calculated or saved
+  // here; the person checks the details and presses Calculate as usual.
+  const [handoff, setHandoff] = useState(null)
+  useEffect(() => {
+    const h = takeHandoff()
+    if (!h) return
+    const f = h.form || {}
+    const text = (v) => (typeof v === 'string' ? v : '')
+    setForm((cur) => ({
+      ...cur,
+      eventId: events.some((e) => e.id === f.eventId) ? f.eventId : '',
+      name: text(f.name), venue: text(f.venue), venueAuto: false, date: text(f.date), startTime: text(f.startTime), endTime: text(f.endTime),
+      attendance: /^\d+$/.test(text(f.attendance)) ? f.attendance : '', source: text(f.source),
+      areas: Array.isArray(f.areas) ? f.areas.filter((x) => typeof x === 'string').slice(0, 150) : [],
+    }))
+    setPhases((cur) => {
+      const next = { ...cur }
+      for (const { key } of PHASES) {
+        const p = h.phases?.[key]
+        if (p) next[key] = { ...emptyPhase(), on: true, startDate: text(p.startDate), startTime: text(p.startTime), endDate: text(p.endDate), endTime: text(p.endTime) }
+      }
+      return next
+    })
+    setHandoff({ title: text(f.name), notes: Array.isArray(h.notes) ? h.notes.map(String).slice(0, 12) : [] })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
   const loadCleaning = useCallback(async () => {
     try {
       const r = await api.getCleaningPlan()
@@ -602,6 +629,13 @@ function PlanTab({ events, actuals, onGoRecord }) {
       {/* 1. the event */}
       <section className="card space-y-4 p-5">
         <h2 className="font-semibold text-slate-900">1. The event</h2>
+        {handoff && (
+          <div className="rounded-lg bg-primary-50 p-3 text-sm text-primary-900 ring-1 ring-primary-200" role="status" data-testid="planner-handoff">
+            <p className="font-medium">Filled in from the activation sheet{handoff.title ? ` “${handoff.title}”` : ''}. Check the details, then press Calculate.</p>
+            {handoff.notes.length > 0 && <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs">{handoff.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+            <button type="button" className="mt-1 text-xs font-medium underline" onClick={() => setHandoff(null)}>Dismiss</button>
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm sm:col-span-2">
             <span className="mb-1 block font-medium text-slate-700">Use an existing event <span className="font-normal text-slate-400">(optional, fills the details below)</span></span>
@@ -688,7 +722,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
             )}
           </div>
           <label className="block text-sm sm:col-span-2">
-            <span className="mb-1 block font-medium text-slate-700">Activation sheet received from <span className="font-normal text-slate-400">(used in the email)</span></span>
+            <span className="mb-1 block font-medium text-slate-700">Activation sheet received from <span className="font-normal text-slate-400">(used in the email)</span> <Link to="/activation" className="ml-1 text-xs font-normal text-primary-600 underline">Fill from an activation sheet</Link></span>
             <input className="input" value={form.source} onChange={(e) => set({ source: e.target.value })} placeholder="e.g. Q21" />
           </label>
         </div>
