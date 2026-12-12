@@ -16,6 +16,14 @@
  *   GET    /api/planner/cleaning-plan/template   admin: the built-in WSC plan, to review and save
  *   PUT    /api/planner/cleaning-plan            admin: save the plan { plan, expectedUpdatedAt? }
  *   DELETE /api/planner/cleaning-plan            admin: remove the plan
+ *   (calc also takes optional &estimates=0|1 &teams=0,1 &uplift=N and answers with `coverage` (blank / unaccounted areas, see
+ *    services/cleaningGaps.js), `adjusted` (the totals with those choices applied) and `lapses` (what past plans got wrong).)
+ *
+ * Plan log (the cleaning plans people really used, compared later with what the event needed; services/plannerLog.js).
+ * One JSON value per site in app_settings (planner_log_<siteId>): no new table or column.
+ *   GET    /api/planner/cleaning-log             logged plans compared with recorded numbers, plus the summary
+ *   POST   /api/planner/cleaning-log             { eventId?, name, date, venue, areas, cleaners, attendance?, basis?, uplift? }
+ *   DELETE /api/planner/cleaning-log/:entryId    remove one logged plan
  *
  * Activation sheets (the form the event team sends before an event, see services/activationSheet.js). Stored per site as
  * one JSON value in app_settings, like the cleaning plan: no new table or column, so nothing a restored backup could trip over.
@@ -34,6 +42,8 @@ import { hasEventPhaseColumn } from '../services/eventPhase.js'
 import { recordAudit } from '../services/audit.js'
 import { WSC_CLEANING_PLAN } from '../services/cleaningPlanTemplate.js'
 import { computeCleaning, matchVenue, readPlan, LIMITS as PLAN_LIMITS } from '../services/cleaningPlan.js'
+import { adjustTotals, analyseCoverage, readAdjustments, readRequested } from '../services/cleaningGaps.js'
+import { MAX_LOG_BYTES, addEntry, analyseLapses, readEntry, readStore as readLogStore, serialiseStore as serialiseLogStore } from '../services/plannerLog.js'
 import { LIMITS as SHEET_LIMITS, readSheet, readStore, serialiseStore } from '../services/activationSheet.js'
 import { cachedAccuracy, consumableForecast, crewForecast, readCrew, readEventTimes, readPhases, splitUsageByPhase, MAX_PHASE_HOURS, PHASE_KEYS } from '../services/forecast.js'
 
@@ -327,6 +337,27 @@ router.get('/cleaning-plan/template', requireAdmin, (_req, res) => {
   res.json({ plan: WSC_CLEANING_PLAN })
 })
 
+// What the planner has learned about a site, kept for a short while because it is the same for every ticked-location
+// change made while planning one event: the venue texts of recent past events, and the places earlier plans left out.
+// Dropped whenever the log changes; otherwise it expires on its own. A failure here only means "no learning this time".
+const LEARN_TTL_MS = 30_000
+const learned = new Map() // siteId -> { at, history, missed, summary }
+async function loadLearned(siteId, plan) {
+  const hit = learned.get(siteId)
+  if (hit && Date.now() - hit.at < LEARN_TTL_MS) return hit
+  const { rows: hist } = await query(
+    `SELECT location FROM events WHERE site_id = $1 AND location IS NOT NULL AND location <> ''
+     ORDER BY COALESCE(start_date, created_at::date) DESC LIMIT 60`,
+    [siteId]
+  )
+  const store = await loadLog(siteId)
+  const lap = await lapsesFor(siteId, store.entries, plan)
+  if (learned.size >= 100) learned.clear()
+  const out = { at: Date.now(), history: hist.map((r) => ({ venue: r.location })), missed: lap.oftenLeftOut, summary: lap.summary }
+  learned.set(siteId, out)
+  return out
+}
+
 router.get('/cleaning-plan/calc', async (req, res) => {
   try {
     const one = (v) => String(Array.isArray(v) ? v[0] : v ?? '')
@@ -337,12 +368,29 @@ router.get('/cleaning-plan/calc', async (req, res) => {
     }
     const { plan } = await loadPlan(req.siteId)
     if (!plan) return res.status(404).json({ error: 'No cleaning plan has been set up for this site' })
+    const adj = readAdjustments(req.query, plan.sharedTeams.length)
+    if (adj.error) return res.status(400).json({ error: adj.error })
+    const asked = readRequested(req.query)
+    if (asked.error) return res.status(400).json({ error: asked.error })
     const venue = one(req.query.venue).slice(0, 400)
-    res.json({
+    const base = computeCleaning(plan, ids)
+    const out = {
       plan: { name: plan.name, source: plan.source || '' },
-      ...computeCleaning(plan, ids),
+      ...base,
       suggested: venue ? matchVenue(plan, venue) : [],
-    })
+    }
+    // The extras never get in the way of the plain answer: if anything below fails, the caller still gets the numbers above.
+    if (base.selected.length) {
+      try {
+        const learn = await loadLearned(req.siteId, plan).catch((e) => { console.error(e); return { history: [], missed: [], summary: null } })
+        out.coverage = analyseCoverage(plan, ids, { history: learn.history, missed: learn.missed, requested: asked.value, base })
+        out.adjusted = adjustTotals(plan, base, out.coverage, adj.value)
+        out.lapses = learn.summary
+      } catch (e) {
+        console.error(e)
+      }
+    }
+    res.json(out)
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Failed to work out the cleaning deployment' })
@@ -400,6 +448,94 @@ router.delete('/cleaning-plan', requireAdmin, async (req, res) => {
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Failed to remove the cleaning plan' })
+  }
+})
+
+// ---- plan log (plans used vs what the event needed) -------------------------------------------------------------
+// One row per site (key 'planner_log_<siteId>', 48 characters). Every write locks that row. A stored value this version cannot
+// read is never overwritten: saving is refused instead, so nothing recorded earlier can be lost to a format surprise.
+const logKey = (siteId) => `planner_log_${siteId}`
+
+async function loadLog(siteId, db = { query }) {
+  const { rows } = await db.query('SELECT value FROM app_settings WHERE key = $1', [logKey(siteId)])
+  return rows.length ? readLogStore(rows[0].value) : { ok: true, entries: [] }
+}
+
+// Recorded Cleaners and the current venue text for the events behind the logged plans (one query, site-scoped).
+async function lapsesFor(siteId, entries, plan) {
+  const eventIds = [...new Set(entries.map((e) => e.eventId).filter(Boolean))]
+  const events = new Map()
+  if (eventIds.length) {
+    const { rows } = await query('SELECT id, location, crew FROM events WHERE site_id = $1 AND id = ANY($2::uuid[])', [siteId, eventIds])
+    for (const r of rows) {
+      const c = Number(r.crew?.cleaners)
+      events.set(r.id, { location: r.location || '', cleaners: r.crew?.cleaners !== undefined && r.crew?.cleaners !== null && Number.isInteger(c) ? c : null })
+    }
+  }
+  return analyseLapses(entries, events, plan)
+}
+
+router.get('/cleaning-log', async (req, res) => {
+  try {
+    const { plan } = await loadPlan(req.siteId)
+    const store = await loadLog(req.siteId)
+    const out = await lapsesFor(req.siteId, store.entries, plan)
+    res.json({ ...out, unreadable: !store.ok })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to load the saved plans' })
+  }
+})
+
+router.post('/cleaning-log', async (req, res) => {
+  try {
+    const r = readEntry(req.body)
+    if (r.error) return res.status(400).json({ error: r.error })
+    if (r.value.eventId) {
+      const ev = await query('SELECT 1 FROM events WHERE id = $1 AND site_id = $2', [r.value.eventId, req.siteId])
+      if (!ev.rows.length) return res.status(404).json({ error: 'Event not found' })
+    }
+    const out = await withTransaction(async (client) => {
+      await client.query(`INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO NOTHING`, [logKey(req.siteId), serialiseLogStore([])])
+      const cur = (await client.query('SELECT value FROM app_settings WHERE key = $1 FOR UPDATE', [logKey(req.siteId)])).rows[0]
+      const store = readLogStore(cur.value)
+      if (!store.ok) return { unreadable: true }
+      const entries = addEntry(store.entries, r.value, { id: randomUUID() })
+      const text = serialiseLogStore(entries)
+      if (Buffer.byteLength(text) > MAX_LOG_BYTES) return { tooBig: true }
+      await client.query('UPDATE app_settings SET value = $2, updated_at = NOW() WHERE key = $1', [logKey(req.siteId), text])
+      return { saved: entries[0] }
+    })
+    if (out.unreadable) return res.status(409).json({ error: 'The saved plans could not be read, so nothing was changed. Ask an administrator to check the planner log.' })
+    if (out.tooBig) return res.status(400).json({ error: 'The saved plans are full' })
+    learned.delete(req.siteId)
+    res.status(201).json({ saved: out.saved })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to save the plan' })
+  }
+})
+
+router.delete('/cleaning-log/:entryId', async (req, res) => {
+  try {
+    const entryId = String(req.params.entryId)
+    if (!/^[0-9a-f-]{36}$/i.test(entryId)) return res.status(404).json({ error: 'Not found' })
+    const removed = await withTransaction(async (client) => {
+      const cur = (await client.query('SELECT value FROM app_settings WHERE key = $1 FOR UPDATE', [logKey(req.siteId)])).rows[0]
+      if (!cur) return false
+      const store = readLogStore(cur.value)
+      if (!store.ok) return false
+      const entries = store.entries.filter((e) => e.id !== entryId)
+      if (entries.length === store.entries.length) return false
+      await client.query('UPDATE app_settings SET value = $2, updated_at = NOW() WHERE key = $1', [logKey(req.siteId), serialiseLogStore(entries)])
+      return true
+    })
+    learned.delete(req.siteId)
+    if (!removed) return res.status(404).json({ error: 'Not found' })
+    res.json({ removed: true })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to remove the saved plan' })
   }
 })
 
