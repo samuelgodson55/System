@@ -103,3 +103,47 @@ test('editor helpers: running total, removing a location, problems', () => {
   assert.deepEqual(draftProblems(toDraft(plan)), [])
   assert.match(draftProblems({ locations: [], zones: [] })[0], /at least one location/)
 })
+
+// ---- gap-filling: adjusted figures ----------------------------------------------------------------------------
+
+import { adjustmentLines } from '../src/utils/cleaningPlan.js'
+
+const adjCalc = {
+  ...calc,
+  shifts: [{ name: 'Day', start: '07:00', end: '19:00' }, { name: 'Night', start: '19:00', end: '07:00' }],
+  coverage: { estimated: [{ name: 'Exhibition Hall 3' }] },
+  adjusted: {
+    cleaners: 14, allShifts: 26, perShift: [{ name: 'Day', cleaners: 14 }, { name: 'Night', cleaners: 12 }], managers: 2, changed: true,
+    options: { estimates: true, teams: [0], uplift: 10 },
+    parts: { plan: 8, estimated: 3, uplift: 1, teams: [{ index: 0, name: 'Roving restock cleaners', perShift: [2, 0] }] },
+  },
+}
+
+test('cleanersFor: uses the adjusted figure when the server sent one, the plain totals otherwise', () => {
+  assert.equal(cleanersFor(adjCalc, 'shift'), 14)
+  assert.equal(cleanersFor(adjCalc, 'all'), 26)
+  assert.equal(cleanersFor(calc, 'shift'), 8) // an older answer: exactly as before
+  assert.equal(cleanersFor(calc, 'all'), 16)
+  assert.equal(cleanersFor(null, 'shift'), 0)
+  assert.equal(cleanersFor({ ...calc, adjusted: { cleaners: 'x' } }, 'shift'), 8) // junk is ignored, not shown
+})
+
+test('adjustmentLines: says what each part of the adjusted figure is, and nothing when nothing changed', () => {
+  const lines = adjustmentLines(adjCalc)
+  assert.equal(lines.length, 3)
+  assert.match(lines[0], /\+3 estimated for Exhibition Hall 3/)
+  assert.match(lines[1], /\+1 \(10%\)/)
+  assert.match(lines[2], /Roving restock cleaners/)
+  assert.deepEqual(adjustmentLines(calc), [])
+  assert.deepEqual(adjustmentLines({ ...adjCalc, adjusted: { ...adjCalc.adjusted, changed: false } }), [])
+})
+
+test('breakdownLines: unchanged without adjustments; with them it names each shift and adds the parts', () => {
+  const before = breakdownLines(calc, 'shift')
+  assert.deepEqual(breakdownLines({ ...calc, adjusted: { ...adjCalc.adjusted, changed: false } }, 'shift'), before)
+  const shift = breakdownLines(adjCalc, 'shift')
+  assert.match(shift[0], /14 on the busiest shift: Day 14, Night 12/)
+  const all = breakdownLines(adjCalc, 'all')
+  assert.match(all[0], /26 in total across 2 shifts/)
+  assert.ok(shift.some((l) => /estimated for Exhibition Hall 3/.test(l)))
+})
