@@ -150,13 +150,13 @@ export default function ReplacedParts() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="page-title">Recovered Parts</h1>
-          <p className="page-subtitle">
+          <p className="page-subtitle hidden sm:block">
             Parts returned by departments that were never issued from the store. Assess each one, then reuse, repair, exchange or dispose of it.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
           {canOperateStock && (
-            <Link to="/receive?tab=bulk&source=department" className="btn-secondary">
+            <Link to="/receive?tab=bulk&source=department" className="btn-secondary flex-1 sm:flex-none">
               <ArrowDownToLine className="h-4 w-4" /> Receive from department
             </Link>
           )}
@@ -169,11 +169,11 @@ export default function ReplacedParts() {
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         {cards.map((c) => (
-          <div key={c.label} className="card flex items-center gap-4 p-5">
-            <div className={`flex h-12 w-12 items-center justify-center rounded-xl ${c.color}`}><c.icon className="h-6 w-6 text-white" /></div>
-            <div><p className="text-2xl font-bold text-slate-900">{c.value}</p><p className="text-sm text-slate-500">{c.label}</p></div>
+          <div key={c.label} className="card flex min-w-0 items-center gap-3 p-3 sm:gap-4 sm:p-5">
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl sm:h-12 sm:w-12 ${c.color}`}><c.icon className="h-5 w-5 text-white sm:h-6 sm:w-6" /></div>
+            <div className="min-w-0"><p className="text-xl font-bold leading-tight text-slate-900 sm:text-2xl">{c.value}</p><p className="text-xs leading-tight text-slate-500 sm:text-sm">{c.label}</p></div>
           </div>
         ))}
       </div>
@@ -189,8 +189,8 @@ export default function ReplacedParts() {
         </div>
 
         {(view === 'waiting' || view === 'cleared') && (
-          <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4">
-            <div className="min-w-[200px] flex-1">
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-3 sm:gap-3 sm:p-4">
+            <div className="min-w-0 flex-1 basis-full sm:min-w-[200px] sm:basis-0">
               <SearchBar value={u.q} onChange={(v) => setUrl({ q: v, page: 1 }, { replace: true })}
                 placeholder={view === 'cleared' ? 'Search part, recipient, reference, name…' : 'Search part, equipment, reference, department…'} />
             </div>
