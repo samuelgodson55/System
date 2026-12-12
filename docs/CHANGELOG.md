@@ -21,6 +21,8 @@ One note per change. Use the list below as a table of contents; each note says w
 - [Edit Item: quantity field now shows (and saves) the TOTAL owned](changelog/CHANGELOG-edit-total-quantity.md)
 - [Efficiency pass and bug clean-up](changelog/CHANGELOG-efficiency-cleanup.md)
 - [Event Planner: event locations and the cleaning plan](changelog/CHANGELOG-event-locations-cleaning-plan.md)
+- [Event Planner: download the cleaning deployment (who is stationed where) as Excel, PDF or CSV](changelog/CHANGELOG-planner-deployment-export.md)
+- [Event Planner: fills the gaps in a cleaning plan, and learns from where plans fell short](changelog/CHANGELOG-planner-gaps-and-lapses.md)
 - [Event Planner: "Cinemas" / "Exhibition Halls" now tick their locations](changelog/CHANGELOG-venue-family-match.md)
 - [Event page: paged Transaction Log + small fixes](changelog/CHANGELOG-event-log-paging.md)
 - [Event Planner (beta): predicted consumables and manpower, plus the request email](changelog/CHANGELOG-event-planner.md)

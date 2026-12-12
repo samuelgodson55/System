@@ -363,3 +363,5 @@ See [`CHANGELOG-global-search-keyboard-flow.md`](docs/changelog/CHANGELOG-global
 
 ## Event Planner: event locations
 Admins can set up each site's event locations and cleaning plan (zones, duty posts, shifts) from Event Planner > *Set up event locations*. Planners then tick the locations an event uses to get the cleaning team. See [`CHANGELOG-event-locations-cleaning-plan.md`](docs/changelog/CHANGELOG-event-locations-cleaning-plan.md).
+The result now also flags areas the plan leaves out (unticked entrances an event will use, ticked places with no duty post, teams not tied to a place), estimates them from similar areas and learns from plans that fell short. See [`CHANGELOG-planner-gaps-and-lapses.md`](docs/changelog/CHANGELOG-planner-gaps-and-lapses.md).
+The deployment can be downloaded as Excel, PDF or CSV (who is stationed where, per shift, with room for names). See [`CHANGELOG-planner-deployment-export.md`](docs/changelog/CHANGELOG-planner-deployment-export.md).
