@@ -4,7 +4,9 @@
  * An .xlsx file is a ZIP of XML parts. Everything needed for a clean report is written here
  * (a ZIP, one styles part, one or two worksheets), so no extra npm package is needed.
  *
- *   await buildXlsx({ sheets: [{ name, rows, columns?, freezeHeader?, autoFilter? }] }) -> Blob
+ *   await buildXlsx({ sheets: [{ name, rows, columns?, freezeHeader?, autoFilter?, print? }] }) -> Blob
+ *   print (optional, off by default so existing files are unchanged): { header?, footer? } fits the sheet to one A4 page wide,
+ *   repeats the header row on every printed page and adds a page header / footer (use && for a literal &; page numbers are added to the footer).
  *
  * Each sheet row is { cells: [...], style?: 'header' | 'body' | 'group' | 'child' | 'label' | 'title' | 'muted' }.
  * A cell is a string, a finite number, null/undefined (empty) or { v, style }.
@@ -310,11 +312,15 @@ function autoWidths(rows, colCount, { min = 8, max = 60 } = {}) {
   return w
 }
 
+/** Text for an Excel page header / footer: an ampersand starts a code there, so a literal one is doubled; kept short. */
+const hfText = (v) => cleanXml(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '&&').slice(0, 120)
+
 function sheetXml(sheet) {
   const rows = sheet.rows || []
   const colCount = rows.reduce((n, r) => Math.max(n, r.cells.length), 0) || 1
   const widths = sheet.columns || autoWidths(rows, colCount, sheet.widthRange)
   const out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">']
+  if (sheet.print) out.push('<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>') // must come before <dimension>
 
   const headerRowIdx = sheet.freezeHeader ? rows.findIndex((r) => r.style === 'header') : -1
   out.push(`<dimension ref="A1:${columnName(colCount - 1)}${Math.max(rows.length, 1)}"/>`)
@@ -339,7 +345,15 @@ function sheetXml(sheet) {
     out.push(`<autoFilter ref="A${headerRowIdx + 1}:${columnName(colCount - 1)}${rows.length}"/>`)
   }
   out.push('<pageMargins left="0.5" right="0.5" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>')
-  out.push('<pageSetup orientation="landscape"/>')
+  if (sheet.print) {
+    // A4 (paperSize 9), landscape, one page wide however many pages tall
+    out.push('<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>')
+    const head = hfText(sheet.print.header)
+    const foot = hfText(sheet.print.footer)
+    out.push(`<headerFooter>${head ? `<oddHeader>${esc(`&L${head}`)}</oddHeader>` : ''}<oddFooter>${esc(`&L${foot}&RPage &P of &N`)}</oddFooter></headerFooter>`)
+  } else {
+    out.push('<pageSetup orientation="landscape"/>')
+  }
   out.push('</worksheet>')
   return out.join('')
 }
@@ -374,6 +388,15 @@ export async function buildXlsx({ sheets, title = '', creator = '' }) {
     definedNames.push(
       `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${esc(q)}!$A$${headerIdx + 1}:$${columnName(colCount - 1)}$${s.rows.length}</definedName>`
     )
+  })
+
+  // the header row repeats on every printed page of a sheet that asked for print setup
+  named.forEach((s, i) => {
+    if (!s.print) return
+    const headerIdx = (s.rows || []).findIndex((r) => r.style === 'header')
+    if (headerIdx < 0) return
+    const q = `'${s.name.replace(/'/g, "''")}'`
+    definedNames.push(`<definedName name="_xlnm.Print_Titles" localSheetId="${i}">${esc(q)}!$${headerIdx + 1}:$${headerIdx + 1}</definedName>`)
   })
 
   const files = []

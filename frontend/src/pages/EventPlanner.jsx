@@ -286,6 +286,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
   const [form, setForm] = useState({
     eventId: '', name: '', venue: '', date: '', startTime: '', endTime: '', attendance: '', source: '', buffer: '10', adjust: false,
     areas: [], venueAuto: false, // locations ticked from the site's cleaning plan; venueAuto: the venue text was filled from them
+    requested: [], // areas an activation sheet asked for that the plan has no location for (sized from similar areas)
   })
   const [forecast, setForecast] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -308,6 +309,9 @@ function PlanTab({ events, actuals, onGoRecord }) {
   const [calcError, setCalcError] = useState('')
   const [cleanersFrom, setCleanersFrom] = useState(null) // null | 'shift' | 'all': Cleaners follows the cleaning plan
   const [detailInEmail, setDetailInEmail] = useState(true)
+  const [adj, setAdj] = useState({ estimates: true, teams: [], uplift: 0 }) // how the plan's gaps are filled (see CleaningDeployment)
+  const [saveState, setSaveState] = useState('') // '' | 'saving' | 'saved': the plan log
+  const [calcNonce, setCalcNonce] = useState(0) // bumped when the plan log changes, so the suggestions are worked out again
   const [areasNote, setAreasNote] = useState('')
   const [suggesting, setSuggesting] = useState(false)
   const [editor, setEditor] = useState({ open: false, seed: null, fromTemplate: false })
@@ -328,6 +332,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
       name: text(f.name), venue: text(f.venue), venueAuto: false, date: text(f.date), startTime: text(f.startTime), endTime: text(f.endTime),
       attendance: /^\d+$/.test(text(f.attendance)) ? f.attendance : '', source: text(f.source),
       areas: Array.isArray(f.areas) ? f.areas.filter((x) => typeof x === 'string').slice(0, 150) : [],
+      requested: Array.isArray(f.requested) ? f.requested.filter((x) => typeof x === 'string' && /^[\p{L}\p{N} '&().,/-]{1,60}$/u.test(x)).slice(0, 8) : [],
     }))
     setPhases((cur) => {
       const next = { ...cur }
@@ -354,13 +359,17 @@ function PlanTab({ events, actuals, onGoRecord }) {
 
   const plan = cleaning.plan
   const areasKey = form.areas.join(',')
+  // estimates are on unless switched off; teams and the uplift only when chosen (empty values are not sent)
+  const adjParams = { estimates: adj.estimates ? '' : '0', teams: adj.teams.join(','), uplift: adj.uplift || '' }
+  const requestedKey = form.requested.join('|')
+  const adjKey = `${adjParams.estimates}|${adjParams.teams}|${adjParams.uplift}|${requestedKey}`
   useEffect(() => {
     if (!plan || !form.areas.length) { setCalc(null); setCalcError(''); setCalcLoading(false); return undefined }
     let stale = false
     setCalcLoading(true)
     const t = setTimeout(async () => {
       try {
-        const r = await api.calcCleaningPlan({ locations: areasKey })
+        const r = await api.calcCleaningPlan({ locations: areasKey, ...adjParams, requested: requestedKey })
         if (!stale) { setCalc(r); setCalcError('') }
       } catch (e) {
         if (!stale) { setCalc(null); setCalcError(e?.message || 'unknown error') }
@@ -369,7 +378,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
       }
     }, 200)
     return () => { stale = true; clearTimeout(t) }
-  }, [plan, areasKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [plan, areasKey, adjKey, calcNonce]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cleaners follows the plan while it is switched on; with no usable result it lets go and keeps the number as it is
   useEffect(() => {
@@ -386,6 +395,31 @@ function PlanTab({ events, actuals, onGoRecord }) {
       const venue = !f.venue.trim() || f.venueAuto ? venueFromLocations(plan, ids) : f.venue
       return { ...f, areas: ids, venue, venueAuto: ids.length > 0 && (!f.venue.trim() || f.venueAuto) }
     })
+  }
+  // add suggested places to the ticks (kept in the plan's order, so the venue text and the e-mail read the same every time)
+  const addAreas = (ids) => {
+    if (!plan) return
+    const want = new Set([...form.areas, ...ids])
+    setAreas(plan.locations.filter((l) => want.has(l.id)).map((l) => l.id))
+  }
+  const savePlan = async () => {
+    if (!calc) return
+    const name = form.name.trim()
+    if (!name) { toast.error('Give the event a name first.'); return }
+    const typed = Number(crew.cleaners)
+    const cleaners = forecast && crew.cleaners !== '' && Number.isInteger(typed) && typed >= 0 ? typed : cleanersFor(calc, cleanersFrom || 'shift')
+    setSaveState('saving')
+    try {
+      await api.saveCleaningLog({
+        eventId: form.eventId || null, name, date: form.date || '', venue: form.venue.trim().slice(0, 200), areas: form.areas, cleaners,
+        attendance: toCount(form.attendance) || null, basis: cleanersFrom || 'manual', uplift: adj.uplift || 0,
+      })
+      setSaveState('saved')
+      toast.success('Plan saved. It will be compared with what the event really needed.')
+    } catch (e) {
+      setSaveState('')
+      toast.error(e?.message || 'Could not save the plan')
+    }
   }
   const suggestAreas = async (venueText = form.venue) => {
     if (!plan || !venueText.trim()) return
@@ -458,6 +492,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
       venue: ev.location || '',
       venueAuto: false,
       areas: [], // the previous event's ticks do not apply to this one
+      requested: [],
 
       date: ev.startDate ? String(ev.startDate).slice(0, 10) : '',
       attendance: actuals[id]?.attendance != null ? String(actuals[id].attendance) : form.attendance,
@@ -670,7 +705,14 @@ function PlanTab({ events, actuals, onGoRecord }) {
               />
               {form.areas.length > 0 && (
                 <div className="sm:col-span-2">
-                  <CleaningDeployment calc={calc} loading={calcLoading} error={calcError} mode={cleanersFrom} onMode={setCleanersFrom} includeInEmail={detailInEmail} onIncludeInEmail={setDetailInEmail} />
+                  <CleaningDeployment
+                    calc={calc} loading={calcLoading} error={calcError} mode={cleanersFrom} onMode={setCleanersFrom} includeInEmail={detailInEmail} onIncludeInEmail={setDetailInEmail}
+                    adj={adj} onAdj={setAdj} onAddLocations={addAreas}
+                    onDismissRequested={(name) => set({ requested: form.requested.filter((x) => x !== name) })}
+                    onSavePlan={savePlan} saveState={saveState} canLink={!!form.eventId}
+                    plan={plan} event={{ name: form.name, date: form.date, venue: form.venue, startTime: form.startTime, endTime: form.endTime, attendance: toCount(form.attendance) }}
+                    onLogChanged={() => setCalcNonce((n) => n + 1)}
+                  />
                 </div>
               )}
             </>

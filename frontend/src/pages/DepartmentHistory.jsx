@@ -445,7 +445,7 @@ export default function DepartmentHistory() {
 
       {/* ---- summary ---- */}
       {summary && (
-        <section aria-label="Summary" className={`grid gap-3 sm:grid-cols-2 xl:grid-cols-4 transition-opacity ${loading ? 'opacity-60' : ''}`}>
+        <section aria-label="Summary" className={`grid grid-cols-2 gap-3 xl:grid-cols-4 transition-opacity ${loading ? 'opacity-60' : ''}`}>
           {TYPE_ORDER.map((key) => {
             const b = summary[key] || {}
             const active = itemType === key
@@ -572,7 +572,7 @@ export default function DepartmentHistory() {
           <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
             <div className="overflow-x-auto">
               {view === 'items' ? (
-                <table className="min-w-full text-left text-sm">
+                <table className="table-stack min-w-full text-left text-sm">
                   <thead className={THEAD}>
                     <tr>
                       <th className={TH}>Item</th>
@@ -608,7 +608,7 @@ export default function DepartmentHistory() {
                   </tbody>
                 </table>
               ) : (
-                <table className="min-w-full text-left text-sm">
+                <table className="table-stack min-w-full text-left text-sm">
                   <thead className={THEAD}>
                     <tr>
                       {shownColumns.map((c) => (

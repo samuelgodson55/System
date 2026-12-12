@@ -185,3 +185,27 @@ main table > tbody > tr:hover { background-color: rgb(248 250 252 / 0.8); }
   .table-stack td[data-primary] { flex: 1 1 100%; font-size: 1rem; font-weight: 500; order: -1; }
   .table-stack td[data-actions] { flex: 1 1 100%; justify-content: flex-end; border-top: 1px solid rgb(241 245 249); padding-top: 0.5rem !important; margin-top: 0.25rem; }
 }
+
+/* =====================================================================================================
+   Phone polish
+   ===================================================================================================== */
+/* long names, SKUs and emails wrap instead of pushing a card wider than the screen */
+main { overflow-wrap: anywhere; }
+main table { overflow-wrap: normal; }
+/* tapping a row-like control gives instant feedback on touch screens (no hover there) */
+@media (hover: none) {
+  .btn-secondary:active, .btn-ghost:active { background-color: rgb(241 245 249); }
+  .table-stack tr:active { background-color: rgb(248 250 252); }
+}
+@media (max-width: 639px) {
+  .page-title { @apply text-xl; }
+  .page-header { @apply gap-y-2; }
+  .page-actions { @apply w-full; }
+  .page-actions > .btn, .page-actions > a.btn { @apply flex-1; }
+  .card-header { @apply px-4; }
+  /* modals: footer buttons share the width, easy to hit with a thumb */
+  [role='dialog'] .btn { min-height: 2.75rem; }
+  .tab-list { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .tab-list::-webkit-scrollbar { display: none; }
+}
+@media print { nav[aria-label='Quick links'] { display: none !important; } }

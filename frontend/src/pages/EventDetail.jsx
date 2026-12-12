@@ -320,7 +320,7 @@ export default function EventDetail() {
       </div>
 
       {/* Summary cards */}
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
         <div className="card p-4">
           <p className="text-xs font-medium uppercase text-slate-400">Items used</p>
           <p className="mt-1 text-2xl font-bold">{usageRows.length}</p>
@@ -331,7 +331,7 @@ export default function EventDetail() {
             {issueEntries}
           </p>
         </div>
-        <div className="card p-4">
+        <div className="card col-span-2 p-4 sm:col-span-1">
           <p className="text-xs font-medium uppercase text-slate-400">Return entries</p>
           <p className="mt-1 text-2xl font-bold">
             {returnEntries}
@@ -383,7 +383,7 @@ export default function EventDetail() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Item</th>
@@ -458,7 +458,7 @@ export default function EventDetail() {
           <p className="px-5 py-10 text-center text-sm text-slate-400">No transactions</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Date</th>

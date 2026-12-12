@@ -320,7 +320,7 @@ export default function StockCountDetail() {
       )}
 
       {s && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[
             ['Matched', s.matched, 'text-emerald-700'],
             ['Shortages', s.shortageLines, 'text-red-700'],
@@ -335,7 +335,7 @@ export default function StockCountDetail() {
       {s?.byReason?.length > 0 && (
         <div className="card overflow-hidden">
           <div className="card-header"><h2 className="card-title">Differences by reason</h2></div>
-          <table className="table-clean w-full text-sm">
+          <table className="table-clean table-stack w-full text-sm">
             <thead><tr><th className="text-left">Reason</th><th className="text-right">Items</th><th className="text-right">Net quantity</th></tr></thead>
             <tbody>
               {s.byReason.map((r) => (

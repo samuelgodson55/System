@@ -365,7 +365,9 @@ export function mapToPlan(s, plan) {
     if (sp) wanted.push({ key: k, label: sp.label, names: sp.plan })
   }
   for (const e of s.entrances) wanted.push({ key: `entrance-${e.toLowerCase()}`, label: `Entrance ${e}`, names: [`entrance${e.toLowerCase()}`] })
-  if (s.carPark?.needed) wanted.push({ key: 'car-park', label: 'Multi-level car park', names: s.carPark.multilevel ? ['multilevelcarpark', 'carpark'] : ['carpark', 'multilevelcarpark'] })
+  // Ticking "Multi-level car park" is itself a request for the car park, even when "Car park needed" was left unticked
+  // (a sheet like that used to lose its car park here, and the planner never counted its cleaners).
+  if (s.carPark?.needed || s.carPark?.multilevel) wanted.push({ key: 'car-park', label: 'Multi-level car park', names: s.carPark.multilevel ? ['multilevelcarpark', 'carpark'] : ['carpark', 'multilevelcarpark'] })
   if (!plan?.locations) return { ids: [], matched: [], missing: [], hasPlan: false }
   const ids = []
   const matched = []
@@ -414,6 +416,8 @@ export function plannerHandoff(s, plan) {
     form: {
       name: s.title, venue, date: day, startTime: s.startTime, endTime: s.endTime,
       attendance: guests === null ? '' : String(guests), source: s.reference || '', areas: m.ids, eventId: s.eventId || '',
+      // asked for on the sheet but not in the plan: the planner sizes them from the places most like them
+      requested: m.hasPlan ? m.missing.map((x) => x.label) : [],
     },
     phases, notes,
   }

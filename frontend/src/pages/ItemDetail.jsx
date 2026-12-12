@@ -410,8 +410,8 @@ export default function ItemDetail() {
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="card p-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <div className="card col-span-2 p-4 sm:col-span-1">
           <p className="text-xs font-medium uppercase text-slate-400">
             {item.itemType === 'kit' ? 'Complete sets in store' : 'Available in store'}
           </p>
@@ -441,17 +441,17 @@ export default function ItemDetail() {
             <StatusBadge status="low">Below reorder level</StatusBadge>
           )}
         </div>
-        <div className="card p-4">
+        <div className="card min-w-0 p-3 sm:p-4">
           <p className="text-xs font-medium uppercase text-slate-400">Category</p>
-          <p className="mt-1 text-lg font-semibold">{item.category}</p>
+          <p className="mt-1 text-base font-semibold sm:text-lg">{item.category}</p>
         </div>
-        <div className="card p-4">
+        <div className="card min-w-0 p-3 sm:p-4">
           <p className="text-xs font-medium uppercase text-slate-400">Location</p>
-          <p className="mt-1 text-lg font-semibold">{item.location || '—'}</p>
+          <p className="mt-1 text-base font-semibold sm:text-lg">{item.location || '—'}</p>
         </div>
-        <div className="card p-4">
+        <div className="card col-span-2 p-3 sm:col-span-1 sm:p-4">
           <p className="text-xs font-medium uppercase text-slate-400">Reorder Level</p>
-          <p className="mt-1 text-lg font-semibold">
+          <p className="mt-1 text-base font-semibold sm:text-lg">
             {fmtQty(item.reorderLevel)} {item.itemType === 'kit' ? 'sets' : baseAbbr(item, units)}
           </p>
         </div>
@@ -529,7 +529,7 @@ export default function ItemDetail() {
           )}
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Piece</th>
@@ -638,7 +638,7 @@ export default function ItemDetail() {
           <p className="px-5 py-10 text-center text-sm text-slate-400">No transactions yet</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Date</th>

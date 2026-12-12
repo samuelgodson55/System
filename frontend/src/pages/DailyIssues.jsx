@@ -512,7 +512,7 @@ export default function DailyIssues() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
+                <table className="table-stack w-full text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                     <tr>
                       <th className="px-4 py-3 font-medium">Item</th>
@@ -573,7 +573,7 @@ export default function DailyIssues() {
               {query && <span className="ml-2 font-normal text-slate-400">({filteredTop.length} of {topLevel.length})</span>}
             </h2>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+              <table className="table-stack w-full text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
                     <th className="px-4 py-3 font-medium">Time</th>
@@ -659,7 +659,7 @@ export default function DailyIssues() {
               <p className="px-4 py-6 text-center text-sm text-slate-400">No returns match this search.</p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
+                <table className="table-stack w-full text-left text-sm">
                   <thead className="border-b border-green-100 bg-green-50/60 text-xs uppercase text-green-800">
                     <tr>
                       <th className="px-4 py-3 font-medium">Time</th>

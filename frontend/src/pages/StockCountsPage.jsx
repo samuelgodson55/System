@@ -77,7 +77,7 @@ export default function StockCountsPage() {
           <EmptyState icon={ClipboardCheck} title="No stock counts yet" description="Start one at month end to compare the shelves with the system." />
         ) : (
           <div className="overflow-x-auto">
-            <table className="table-clean w-full text-sm">
+            <table className="table-clean table-stack w-full text-sm">
               <thead>
                 <tr>
                   <th className="text-left">Count</th>

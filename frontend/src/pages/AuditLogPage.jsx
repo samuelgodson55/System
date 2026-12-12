@@ -84,7 +84,7 @@ function EntryDetail({ e, onFocusRecord }) {
         <div>
           <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">What changed</p>
           <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-            <table className="min-w-full text-sm">
+            <table className="table-stack min-w-full text-sm">
               <thead className="bg-slate-50 text-left text-xs text-slate-500">
                 <tr><th className="px-3 py-1.5 font-medium">Field</th><th className="px-3 py-1.5 font-medium">Before</th><th className="px-3 py-1.5 font-medium">After</th></tr>
               </thead>

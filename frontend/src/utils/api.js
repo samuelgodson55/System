@@ -213,6 +213,10 @@ export const api = {
   calcCleaningPlan: (params) => request(`/planner/cleaning-plan/calc${qs(params)}`),
   saveCleaningPlan: (data) => request('/planner/cleaning-plan', { method: 'PUT', body: JSON.stringify(data) }),
   deleteCleaningPlan: () => request('/planner/cleaning-plan', { method: 'DELETE' }),
+  // plans people used, compared later with what the event needed (lapses)
+  getCleaningLog: () => request('/planner/cleaning-log'),
+  saveCleaningLog: (data) => request('/planner/cleaning-log', { method: 'POST', body: JSON.stringify(data) }),
+  deleteCleaningLog: (id) => request(`/planner/cleaning-log/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   // Activation sheets (the form the event team sends before an event)
   getActivationSheets: () => request('/planner/activation-sheets'),
   createActivationSheet: (data) => request('/planner/activation-sheets', { method: 'POST', body: JSON.stringify(data) }),

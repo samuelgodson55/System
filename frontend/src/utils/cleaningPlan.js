@@ -27,8 +27,31 @@ export const venueFromLocations = (plan, ids) => {
   return (plan?.locations || []).filter((l) => on.has(l.id)).map((l) => l.name).join(', ')
 }
 
-/** The number to put in Cleaners: one shift, or every shift added together. */
-export const cleanersFor = (calc, mode) => (!calc ? 0 : mode === 'all' ? calc.allShifts?.cleaners || 0 : calc.totals?.cleaners || 0)
+/**
+ * The number to put in Cleaners: one shift, or every shift added together.
+ * When the server worked out an adjusted figure (estimates for blank areas, a shared team, an uplift) that is the number;
+ * an answer without one (an older server) falls back to the plain totals, exactly as before.
+ */
+export const cleanersFor = (calc, mode) => {
+  if (!calc) return 0
+  const a = calc.adjusted
+  if (a && Number.isFinite(a.cleaners)) return mode === 'all' ? a.allShifts || 0 : a.cleaners || 0
+  return mode === 'all' ? calc.allShifts?.cleaners || 0 : calc.totals?.cleaners || 0
+}
+
+/** What the adjusted figure is made of, as short sentences (empty when nothing was adjusted). */
+export function adjustmentLines(calc) {
+  const a = calc?.adjusted
+  if (!a?.changed) return []
+  const out = []
+  if (a.parts.estimated > 0) {
+    const names = (calc.coverage?.estimated || []).map((e) => e.name)
+    out.push(`+${a.parts.estimated} estimated for ${names.join(', ')}: no duty post in the plan, sized from similar areas`)
+  }
+  if (a.parts.uplift > 0) out.push(`+${a.parts.uplift} (${a.options.uplift}%) allowing for what earlier plans fell short on`)
+  for (const t of a.parts.teams) out.push(`+${t.perShift.join(' / ')} ${t.name} (${(calc.shifts || []).map((s) => s.name).join(' / ')})`)
+  return out
+}
 
 const plural = (n, one, many) => (n === 1 ? one : many)
 
@@ -40,10 +63,16 @@ export function breakdownLines(calc, mode = 'shift') {
   if (!calc?.totals?.cleaners) return []
   const lines = []
   const shifts = calc.shifts || []
-  if (mode === 'all' && shifts.length > 1) {
-    lines.push(`${calc.allShifts.cleaners} in total: ${calc.totals.cleaners} on each of ${shifts.length} shifts (${shifts.map((s) => `${s.name} ${s.start}–${s.end}`).join(', ')})`)
+  const adj = calc.adjusted?.changed ? calc.adjusted : null
+  const when = shifts.map((s) => `${s.name} ${s.start}–${s.end}`).join(', ')
+  if (adj && shifts.length > 1) {
+    // adjustments can make the shifts differ (a team that works days only), so say each shift's own number
+    const each = adj.perShift.map((s) => `${s.name} ${s.cleaners}`).join(', ')
+    lines.push(mode === 'all' ? `${adj.allShifts} in total across ${shifts.length} shifts: ${each} (${when})` : `${adj.cleaners} on the busiest shift: ${each} (${when})`)
+  } else if (mode === 'all' && shifts.length > 1) {
+    lines.push(`${calc.allShifts.cleaners} in total: ${calc.totals.cleaners} on each of ${shifts.length} shifts (${when})`)
   } else if (shifts.length > 1) {
-    lines.push(`${calc.totals.cleaners} per shift, each shift staffed the same (${shifts.map((s) => `${s.name} ${s.start}–${s.end}`).join(', ')})`)
+    lines.push(`${calc.totals.cleaners} per shift, each shift staffed the same (${when})`)
   }
   for (const z of calc.zones || []) {
     if (!z.active) continue
@@ -53,6 +82,7 @@ export function breakdownLines(calc, mode = 'shift') {
     lines.push(`${z.name}: ${z.cleaners} (${parts.join(' + ')})`)
   }
   if (calc.totals.managers) lines.push(`${calc.totals.managers} zone ${plural(calc.totals.managers, 'manager', 'managers')} per shift, one for each zone in use`)
+  lines.push(...adjustmentLines(calc))
   return lines
 }
 
