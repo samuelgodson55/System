@@ -27,7 +27,7 @@ export default function SitesOverview() {
         <h2 className="font-semibold text-slate-900">All sites</h2>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="table-stack w-full text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase text-slate-500">
             <tr>
               <th className="px-4 py-2.5 font-medium">Site</th>

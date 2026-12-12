@@ -19,7 +19,7 @@ export default function ItemCountAdjustments({ itemId, version }) {
         <h2 className="card-title flex items-center gap-2"><ClipboardCheck className="h-4 w-4" aria-hidden="true" /> Stock count adjustments</h2>
       </div>
       <div className="overflow-x-auto">
-        <table className="table-clean w-full text-sm">
+        <table className="table-clean table-stack w-full text-sm">
           <thead><tr><th className="text-left">Count</th><th className="text-right">Adjustment</th><th className="text-right">Before → after</th><th className="text-left">Reason</th><th className="text-left">Approved by</th></tr></thead>
           <tbody>
             {rows.map((r, i) => (

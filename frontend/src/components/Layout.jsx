@@ -48,6 +48,7 @@ import { useTour } from './Tour'
 import CommandPalette, { isMac, useCommandPaletteHotkeys } from './CommandPalette'
 import { canSeeRoute } from '../utils/permissions'
 import { api } from '../utils/api'
+import { useStackedTables } from '../hooks/useStackedTables'
 
 // The menu is grouped by what the person is trying to do, so it reads as a short list of sections
 // instead of one long column of sixteen links.
@@ -97,6 +98,16 @@ const navGroups = [
   },
 ]
 
+// Thumb-reach bar for phones and small tablets: the four things done most, plus the full menu.
+// Entries follow the same permission rules as the side menu.
+const bottomTabs = [
+  { to: '/', icon: LayoutDashboard, label: 'Home' },
+  { to: '/inventory', icon: Package, label: 'Inventory' },
+  { to: '/issue', icon: ArrowUpFromLine, label: 'Issue', stockOperatorOnly: true },
+  { to: '/return', icon: RotateCcw, label: 'Return', stockOperatorOnly: true },
+  { to: '/events', icon: Calendar, label: 'Events' },
+]
+
 export default function Layout() {
   const { user, logout } = useAuth()
   const { companyName, siteLocation: brandingSite, displayName } = useBranding()
@@ -135,6 +146,16 @@ export default function Layout() {
   }, [hasTrackedCategory, activeSiteId, location.pathname, partsTick])
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const mainRef = useRef(null)
+  useStackedTables(mainRef, location.pathname)
+
+  // the phone menu closes on its own when the screen changes or Escape is pressed
+  useEffect(() => { setSidebarOpen(false) }, [location.pathname])
+  useEffect(() => {
+    if (!sidebarOpen) return undefined
+    const onKey = (e) => { if (e.key === 'Escape') setSidebarOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [sidebarOpen])
 
   // global search: "/" or Ctrl/⌘+K from anywhere
   const [searchOpen, setSearchOpen] = useState(false)
@@ -184,17 +205,17 @@ export default function Layout() {
       </a>
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden" aria-hidden="true"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col bg-slate-900 text-white transition-transform lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col overscroll-contain lg:w-64 bg-slate-900 text-white transition-transform lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex h-16 items-center gap-2 border-b border-slate-800 px-5">
+        <div className="flex h-16 shrink-0 items-center gap-2 border-b border-slate-800 px-5 pt-[env(safe-area-inset-top)]">
           <Link to="/" onClick={() => setSidebarOpen(false)} className="flex min-w-0 items-center gap-2 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-400" aria-label={`${displayName} – dashboard`}>
           <Package className="h-7 w-7 shrink-0 text-primary-400" />
           <div className="min-w-0">
@@ -207,7 +228,7 @@ export default function Layout() {
           </div>
           </Link>
           <button
-            className="ml-auto rounded p-1 hover:bg-slate-800 lg:hidden"
+            className="ml-auto rounded-lg p-2 hover:bg-slate-800 lg:hidden"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close menu"
           >
@@ -239,7 +260,7 @@ export default function Layout() {
                         end={to === '/'}
                         onClick={() => setSidebarOpen(false)}
                         className={({ isActive }) =>
-                          `group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                          `group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm lg:py-2 font-medium transition-colors ${
                             isActive
                               ? 'bg-slate-800 text-white before:absolute before:inset-y-1.5 before:left-0 before:w-1 before:rounded-full before:bg-primary-400'
                               : 'text-slate-400 hover:bg-slate-800/60 hover:text-white'
@@ -270,7 +291,7 @@ export default function Layout() {
             ))}
         </nav>
 
-        <div className="border-t border-slate-800 p-3">
+        <div className="border-t border-slate-800 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           {siteLocation && (
             <p className="mb-3 flex items-center gap-1.5 px-1 text-xs text-slate-400">
               <MapPin className="h-3.5 w-3.5 shrink-0" />
@@ -315,7 +336,7 @@ export default function Layout() {
       </aside>
 
       <div className="flex flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-4 lg:px-6">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b sm:gap-3 border-slate-200 bg-white px-4 lg:px-6">
           <button
             className="rounded-lg p-2 hover:bg-slate-100 lg:hidden"
             onClick={() => setSidebarOpen(true)}
@@ -326,10 +347,11 @@ export default function Layout() {
           {!isHome && (
             <button
               onClick={goBack}
-              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              className="flex items-center gap-1.5 rounded-lg p-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:px-2.5 sm:py-1.5"
               title="Go back"
+              aria-label="Go back"
             >
-              <ArrowLeft className="h-4 w-4" /> Back
+              <ArrowLeft className="h-4 w-4" /> <span className="hidden sm:inline">Back</span>
             </button>
           )}
           {trail.length > 2 ? (
@@ -354,7 +376,7 @@ export default function Layout() {
               aria-label="Search (press / or Ctrl+K)"
               aria-keyshortcuts="/ Control+K Meta+K"
               title="Search items, events and screens  ( / )"
-              className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm text-slate-500 hover:bg-slate-100 sm:min-w-[11rem]"
+              className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm text-slate-500 hover:bg-slate-100 sm:min-w-[11rem] sm:px-2.5 sm:py-1.5"
             >
               <Search className="h-4 w-4 shrink-0" />
               <span className="hidden sm:inline">Search…</span>
@@ -372,7 +394,7 @@ export default function Layout() {
                     const section = /^\/(inventory|events)\/[^/]+/.exec(location.pathname)
                     if (section) navigate(`/${section[1]}`)
                   }}
-                  className="max-w-[11rem] appearance-none truncate rounded-lg border border-primary-200 bg-primary-50 py-1.5 pl-8 pr-8 text-sm font-medium text-primary-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200 sm:max-w-[16rem]"
+                  className="max-w-[8.5rem] appearance-none truncate rounded-lg border border-primary-200 bg-primary-50 py-1.5 pl-8 pr-8 text-sm font-medium text-primary-800 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200 sm:max-w-[16rem]"
                 >
                   {sites.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -394,10 +416,10 @@ export default function Layout() {
             {!isHome && (
               <Link
                 to="/"
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100 lg:hidden"
+                className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100 sm:flex lg:hidden"
                 title="Dashboard"
               >
-                <Home className="h-4 w-4" /> <span className="hidden sm:inline">Dashboard</span>
+                <Home className="h-4 w-4" /> Dashboard
               </Link>
             )}
           </div>
@@ -430,7 +452,7 @@ export default function Layout() {
           </div>
         )}
         <RouteEffects scroller={mainRef} focusTarget={mainRef} title={screenTitle} />
-        <main id="main-content" ref={mainRef} tabIndex={-1} className="safe-bottom relative flex-1 overflow-y-auto p-4 outline-none sm:p-6 sm:pb-6 lg:px-8 lg:py-7">
+        <main id="main-content" ref={mainRef} tabIndex={-1} className="relative flex-1 overflow-y-auto p-4 pb-6 outline-none sm:p-6 lg:px-8 lg:py-7">
           {/* keyed on the site: switching site remounts the page, so every screen reloads for the new site.
               Nothing is rendered until the site is known, so no screen ever loads against a stale site. */}
           {siteReady ? (
@@ -443,6 +465,34 @@ export default function Layout() {
             <PageSkeleton variant="list" />
           )}
         </main>
+        <nav
+          aria-label="Quick links"
+          className="flex shrink-0 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
+        >
+          {bottomTabs.filter((t) => canSeeRoute(t, user?.role)).map(({ to, icon: Icon, label }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={to === '/'}
+              className={({ isActive }) =>
+                `flex min-h-[3.25rem] flex-1 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors ${
+                  isActive ? 'text-primary-700' : 'text-slate-500 active:bg-slate-100'
+                }`
+              }
+            >
+              <Icon className="h-5 w-5" aria-hidden="true" />
+              {label}
+            </NavLink>
+          ))}
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            className="flex min-h-[3.25rem] flex-1 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium text-slate-500 active:bg-slate-100"
+          >
+            <Menu className="h-5 w-5" aria-hidden="true" />
+            More
+          </button>
+        </nav>
       </div>
       <CommandPalette open={searchOpen} onClose={closeSearch} />
       <Toaster />

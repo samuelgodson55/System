@@ -45,19 +45,21 @@ export default function ItemFaultsPanel({ item }) {
     try { await fn(); refreshFaultSummary(); await load() } catch (e) { setError(e.message) }
   }
 
+  const empty = !loading && !error && faults.length === 0
   return (
     <div id="faults" className="card scroll-mt-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+      <div className={`flex flex-wrap items-center justify-between gap-3 ${empty ? '' : 'border-b border-slate-100'} px-4 py-3 sm:px-5 sm:py-4`}>
         <div className="flex items-center gap-2">
           <AlertTriangle className={`h-5 w-5 ${open.length ? 'text-amber-500' : 'text-slate-300'}`} />
           <h2 className="font-semibold">Faults</h2>
           {open.length > 0 && <span className="badge bg-amber-100 text-amber-800">{open.length} open</span>}
+          {empty && <span className="text-sm text-slate-400">None reported</span>}
         </div>
         <button className="btn-secondary text-xs" onClick={() => setForm({ open: true, fault: null })}>
-          <Plus className="h-3.5 w-3.5" /> Report a fault
+          <Plus className="h-3.5 w-3.5" /> Report<span className="hidden sm:inline"> a fault</span>
         </button>
       </div>
-      <div className="space-y-3 p-5">
+      <div className={`space-y-3 p-4 sm:p-5 ${empty ? 'hidden' : ''}`}>
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         {loading ? (
           <RowsSkeleton rows={2} label="Loading faults" />

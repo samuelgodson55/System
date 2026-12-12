@@ -9,9 +9,10 @@ import ExportDialog from './ExportDialog'
  *   onExport(format, from, to)   'xlsx' | 'csv' | 'pdf'; from / to are 'YYYY-MM-DD' or null (only set with withRange).
  *                                Return an error string (or a promise of one) to keep the dialog open and show it.
  *   small                        the compact size used in card headers
+ *   hints                        optional per-type descriptions shown in the dialog, e.g. { csv: 'One row per person' }
  */
 export default function ExportButton({
-  onExport, title = 'Export', withRange = false, rangeLabel, formats, disabled = false, small = false,
+  onExport, title = 'Export', withRange = false, rangeLabel, formats, hints, disabled = false, small = false,
   label = 'Export', busy = false, className = '',
 }) {
   const [open, setOpen] = useState(false)
@@ -33,6 +34,7 @@ export default function ExportButton({
         withRange={withRange}
         rangeLabel={rangeLabel}
         formats={formats}
+        hints={hints}
         onClose={() => setOpen(false)}
         onConfirm={onExport}
       />

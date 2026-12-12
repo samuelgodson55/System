@@ -38,9 +38,10 @@ const remember = (id) => {
  *                                 May return an error string (or a promise of one) to keep the dialog open.
  *   withRange                     show the date-range controls (rangeLabel names the date being filtered)
  *   formats                       limit the choices, e.g. ['xlsx', 'csv']; default is all three
+ *   hints                         optional per-type description that replaces the generic one, e.g. { csv: 'One row per person' }
  */
 export default function ExportDialog({
-  open, title = 'Export', withRange = false, rangeLabel = 'Date range', formats, onClose, onConfirm,
+  open, title = 'Export', withRange = false, rangeLabel = 'Date range', formats, hints, onClose, onConfirm,
 }) {
   const choices = EXPORT_FORMATS.filter((f) => !formats || formats.includes(f.id))
   const [fmt, setFmt] = useState(choices[0]?.id)
@@ -140,7 +141,7 @@ export default function ExportDialog({
                     <span className={`block text-sm font-semibold ${active ? 'text-primary-700' : 'text-slate-800'}`}>
                       {label} <span className="font-normal text-slate-400">({ext})</span>
                     </span>
-                    <span className="block text-xs text-slate-500">{hint}</span>
+                    <span className="block text-xs text-slate-500">{hints?.[id] || hint}</span>
                   </span>
                   <span
                     aria-hidden="true"

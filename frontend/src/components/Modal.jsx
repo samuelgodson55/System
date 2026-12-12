@@ -5,6 +5,19 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 
 const ModalDirtyContext = createContext(null)
 
+// Page scroll is locked while ANY dialog is open. A counter keeps it locked when one dialog closes
+// under another (a confirm over an edit form), instead of unlocking as soon as the first one closes.
+let openDialogs = 0
+function lockScroll() {
+  if (openDialogs++ === 0) document.body.style.overflow = 'hidden'
+}
+function unlockScroll() {
+  if (--openDialogs <= 0) {
+    openDialogs = 0
+    document.body.style.overflow = ''
+  }
+}
+
 /**
  * For a form that lives INSIDE a <Modal>: report whether it holds unsaved input, and the dialog will ask
  * before it closes (Esc / X / click outside). Does nothing outside a dialog.
@@ -40,10 +53,9 @@ export default function Modal({ open, onClose, title, children, size = 'md', dir
   useUnsavedChanges(open && dirty)
 
   useEffect(() => {
-    document.body.style.overflow = open ? 'hidden' : ''
-    return () => {
-      document.body.style.overflow = ''
-    }
+    if (!open) return undefined
+    lockScroll()
+    return unlockScroll
   }, [open])
 
   const requestClose = useCloseGuard(dirty, onClose, busy)
