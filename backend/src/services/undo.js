@@ -21,6 +21,7 @@
 import { HttpError } from './kits.js'
 import { applyStockDelta, roundQty, tidyQty, QTY_EPSILON } from './itemUnits.js'
 import { returnableBalance } from './returns.js'
+import { linkedToRegister, LINKED_MESSAGE } from './faultStock.js'
 
 /** How long after saving a line "Undo" is still accepted (the screen offers it for a few seconds only). */
 export const UNDO_WINDOW_SECONDS = 5 * 60
@@ -50,7 +51,7 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
   const items = new Map(itemRes.rows.map((r) => [r.id, r]))
 
   const { rows } = await client.query(
-    `SELECT t.*, (t.created_at >= NOW() - ($2::int * INTERVAL '1 second')) AS in_window
+    `SELECT t.*, (COALESCE(t.recorded_at, t.created_at) >= NOW() - ($2::int * INTERVAL '1 second')) AS in_window
      FROM transactions t WHERE t.id = ANY($1::uuid[]) ORDER BY t.id FOR UPDATE`,
     [unique, UNDO_WINDOW_SECONDS]
   )
@@ -70,6 +71,9 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
       if (!t.in_window) throw new HttpError(409, 'It is too late to undo this – record a correcting entry instead')
     }
   }
+
+  // lines made from Faults & Missing are corrected there, or the record and the stock number would disagree
+  if (await linkedToRegister(client, rows.map((t) => t.fault_id))) throw new HttpError(409, LINKED_MESSAGE)
 
   // recovered parts: do not remove a line that later records were made from (a repair that has come back, a receipt
   // whose parts were reissued / disposed of), or those records would point at nothing

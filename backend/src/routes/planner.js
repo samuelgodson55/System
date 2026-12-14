@@ -46,6 +46,7 @@ import { adjustTotals, analyseCoverage, readAdjustments, readRequested } from '.
 import { MAX_LOG_BYTES, addEntry, analyseLapses, readEntry, readStore as readLogStore, serialiseStore as serialiseLogStore } from '../services/plannerLog.js'
 import { LIMITS as SHEET_LIMITS, readSheet, readStore, serialiseStore } from '../services/activationSheet.js'
 import { cachedAccuracy, consumableForecast, crewForecast, readCrew, readEventTimes, readPhases, splitUsageByPhase, MAX_PHASE_HOURS, PHASE_KEYS } from '../services/forecast.js'
+import { isTimeZone } from '../services/timezones.js'
 
 const router = Router()
 router.use(authenticate, requireSite)
@@ -58,15 +59,6 @@ const MAX_ATTENDANCE = 1_000_000
 
 // Time zones that were already confirmed to exist in PostgreSQL, so a repeat forecast does not ask the database again.
 // Only valid names are remembered (bounded), so a bad name is still refused every time.
-const knownZones = new Set(['UTC'])
-async function zoneExists(name) {
-  if (knownZones.has(name)) return true
-  const z = await query('SELECT 1 FROM pg_timezone_names WHERE name = $1', [name])
-  if (!z.rows.length) return false
-  if (knownZones.size >= 200) knownZones.clear()
-  knownZones.add(name)
-  return true
-}
 
 // The set-up / tear-down column is added in its own guarded migration step. If it is ever missing (migration step
 // failed, or an older database), the planner keeps working exactly as before without phases instead of erroring.
@@ -177,7 +169,7 @@ router.get('/forecast', async (req, res) => {
     let tz = 'UTC'
     const rawTz = String(Array.isArray(req.query.tz) ? req.query.tz[0] : req.query.tz || '').slice(0, 64)
     if (rawTz && rawTz !== 'UTC') {
-      if (!(await zoneExists(rawTz))) return res.status(400).json({ error: 'Unknown time zone' })
+      if (!(await isTimeZone(rawTz))) return res.status(400).json({ error: 'Unknown time zone' })
       tz = rawTz
     }
 

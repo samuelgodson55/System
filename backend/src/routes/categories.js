@@ -4,8 +4,9 @@ import { authenticate, requireAdmin, requireManager, requireStockOperator } from
 import { uuidParam } from '../middleware/validate.js'
 import { HttpError } from '../services/kits.js'
 import { recordAudit } from '../services/audit.js'
+import { findDuplicateCategories } from '../services/duplicateNames.js'
 import {
-  syncCategoriesFromItems, listCategories, createCategory, renameCategory, deleteCategory, setCategoryHold, setCategoryTracking,
+  syncCategoriesFromItems, listCategories, createCategory, renameCategory, deleteCategory, setCategoryHold, setCategoryTracking, mergeCategories,
 } from '../services/categories.js'
 
 const router = Router()
@@ -25,6 +26,34 @@ router.get('/', async (_req, res) => {
     res.json(await listCategories(pool))
   } catch (e) {
     fail(res, e, 'Failed to load categories')
+  }
+})
+
+/** GET /api/categories/duplicates → [{ reason, ids }]  (admin) */
+router.get('/duplicates', requireAdmin, async (_req, res) => {
+  try {
+    await syncCategoriesFromItems()
+    const { rows } = await pool.query('SELECT id, name FROM categories')
+    res.json(findDuplicateCategories(rows))
+  } catch (e) {
+    fail(res, e, 'Failed to look for duplicate categories')
+  }
+})
+
+/** POST /api/categories/merge { intoId, fromIds[] }  (admin) – every item moves to the kept category. */
+router.post('/merge', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const out = await mergeCategories(c, req.body || {})
+      await recordAudit(c, req, {
+        action: 'category.renamed', entityType: 'category', entityId: out.id, entityLabel: out.name,
+        summary: `Merged ${out.mergedNames.map((n) => `"${n}"`).join(', ')} into the category "${out.name}" (${out.itemsUpdated} item(s) moved)`,
+        details: { merged: true, mergedCategories: out.mergedNames, itemsUpdated: out.itemsUpdated },
+      })
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to merge categories')
   }
 })
 

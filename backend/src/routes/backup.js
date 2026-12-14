@@ -14,6 +14,7 @@ import { pool } from '../db/pool.js'
 import { applySchema } from '../db/schema.js'
 import { invalidateSiteCache } from '../middleware/site.js'
 import { recordAuditBestEffort, preserveForRestore, mergePreserved } from '../services/audit.js'
+import { forgetAll as forgetRemembered } from '../services/idempotency.js'
 
 const execFileAsync = promisify(execFile)
 const router = Router()
@@ -362,6 +363,8 @@ router.post('/:filename/restore', async (req, res) => {
     markRecipientsStale()
     // the restored database may hold a different set of sites
     invalidateSiteCache()
+    // "already saved" answers remembered for double-click protection describe the database from BEFORE the restore
+    forgetRemembered()
 
     await recordAuditBestEffort(req, {
       action: 'backup.restored', entityType: 'backup', entityId: filename, entityLabel: filename,

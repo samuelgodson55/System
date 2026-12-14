@@ -19,9 +19,13 @@ import { bulkIssue, bulkReceive } from '../services/bulk.js'
 import { runOnce } from '../services/idempotency.js'
 import { readEventPhase, tagEventPhase, withReturnPhases } from '../services/eventPhase.js'
 import { reverseLedgerLines, MAX_UNDO_LINES } from '../services/undo.js'
+import { reassignLedgerLines } from '../services/reassign.js'
 import { NO_DEPARTMENT, DEPT_HISTORY_FROM, departmentHistoryFilter } from '../services/exports.js'
+import { stamped, retimeLine } from '../services/effectiveTime.js'
+import { isTimeZone } from '../services/timezones.js'
+import { OUT_SOURCES, FAULT_SOURCES, linkedToRegister, LINKED_MESSAGE } from '../services/faultStock.js'
 
-const NO_RECIPIENT_SOURCES = ['disposed', 'exchanged', 'repair']
+const NO_RECIPIENT_SOURCES = ['disposed', 'exchanged', 'repair', ...OUT_SOURCES]
 
 const router = Router()
 router.use(authenticate, requireSite)
@@ -45,15 +49,18 @@ router.get('/', async (req, res) => {
     for (const [label, v] of [['from', from], ['to', to]]) {
       if (v && !isCalendarDate(String(v))) return res.status(400).json({ error: `"${label}" must be a date (YYYY-MM-DD)` })
     }
+    // "a day" is the viewer's own day (same rule as the Daily Issues and Department History reports); without `tz` it is UTC
+    const tz = typeof req.query.tz === 'string' && req.query.tz.trim() ? req.query.tz.trim() : 'UTC'
+    if ((from || to) && !(await isTimeZone(tz))) return res.status(400).json({ error: 'Unknown time zone' })
     const conditions = ['t.item_id IN (SELECT id FROM items WHERE site_id = $1)']
     const params = [req.siteId]
     let i = 2
     if (itemId) { conditions.push(`t.item_id = $${i++}`); params.push(itemId) }
     if (eventId) { conditions.push(`t.event_id = $${i++}`); params.push(eventId) }
     if (type) { conditions.push(`t.type = $${i++}`); params.push(type) }
-    if (from) { conditions.push(`t.created_at >= $${i++}`); params.push(from) }
+    if (from) { conditions.push(`t.created_at >= ($${i}::date)::timestamp AT TIME ZONE $${i + 1}`); params.push(from, tz); i += 2 }
     // "to" is a whole calendar day: everything before the start of the NEXT day (the old "<= 23:59:59" dropped the last second)
-    if (to) { conditions.push(`t.created_at < ($${i++}::date + 1)`); params.push(to) }
+    if (to) { conditions.push(`t.created_at < ($${i}::date + 1)::timestamp AT TIME ZONE $${i + 1}`); params.push(to, tz); i += 2 }
     if (piece === 'whole') conditions.push('t.component_id IS NULL')
     else if (piece) { conditions.push(`t.component_id = $${i++}`); params.push(piece) }
     if (topLevel) conditions.push('t.parent_txn_id IS NULL')
@@ -116,8 +123,7 @@ router.get('/daily', async (req, res) => {
     if (Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) {
       return res.status(400).json({ error: 'date is not a valid calendar day' })
     }
-    const tzCheck = await query('SELECT 1 FROM pg_timezone_names WHERE name = $1', [tz])
-    if (!tzCheck.rows.length) {
+    if (!(await isTimeZone(tz))) {
       return res.status(400).json({ error: 'Unknown time zone' })
     }
 
@@ -137,7 +143,7 @@ router.get('/daily', async (req, res) => {
        LEFT JOIN units bu ON bu.id = i.base_unit_id
        LEFT JOIN events e ON e.id = t.event_id
        WHERE t.type IN ('issue', 'return')
-         AND COALESCE(t.source, '') NOT IN ('disposed', 'exchanged', 'repair') -- recovered parts written off / at the repairer are not issued to anyone
+         AND COALESCE(t.source, '') NOT IN ('disposed', 'exchanged', 'repair', 'faulty', 'missing', 'unaccounted') -- written off / at the repairer / faulty / missing: not issued to anyone
          AND t.created_at >= ($1::date)::timestamp AT TIME ZONE $2
          AND t.created_at <  (($1::date + 1))::timestamp AT TIME ZONE $2
          AND i.site_id = $3
@@ -222,8 +228,7 @@ router.get('/department-history', async (req, res) => {
     if (type && !['issue', 'return'].includes(type)) {
       return res.status(400).json({ error: 'type must be issue or return' })
     }
-    const tzCheck = await query('SELECT 1 FROM pg_timezone_names WHERE name = $1', [tz])
-    if (!tzCheck.rows.length) return res.status(400).json({ error: 'Unknown time zone' })
+    if (!(await isTimeZone(tz))) return res.status(400).json({ error: 'Unknown time zone' })
 
     const { params, where } = departmentHistoryFilter({
       siteId: req.siteId, from, to, tz, type, itemType, department, search,
@@ -537,8 +542,9 @@ async function kitOutstanding(itemId, search, pageNum, limit) {
 function kitHandler(fn, label, { saveRecipient = false } = {}) {
   return async (req, res) => {
     try {
-      const result = await withTransaction(async (client) => {
+      const result = await withTransaction(stamped(req, async (client) => {
         const b = req.body || {}
+        if (FAULT_SOURCES.includes(b.source)) throw new HttpError(400, 'Invalid source')
         if (!isUuid(b.itemId)) throw new HttpError(404, 'Item not found')
         // the kit and any event it is booked against must belong to this request's site
         await assertItemsInSite(client, req.siteId, [b.itemId], (m) => new HttpError(404, m))
@@ -563,7 +569,7 @@ function kitHandler(fn, label, { saveRecipient = false } = {}) {
           department,
           performedBy: req.user?.name || 'Unknown',
         })
-      })
+      }))
       res.status(201).json(result)
     } catch (e) {
       if (!(e instanceof HttpError)) console.error(e)
@@ -598,7 +604,7 @@ router.post('/return-batch', requireStockOperator, async (req, res) => {
     if (!Array.isArray(b.itemIds) || !b.itemIds.every(isUuid)) {
       return res.status(400).json({ error: 'itemIds must be a list of valid item ids' })
     }
-    const result = await withTransaction(async (client) => {
+    const result = await withTransaction(stamped(req, async (client) => {
       await assertItemsInSite(client, req.siteId, b.itemIds, (m) => new HttpError(404, m))
       return returnEverything(client, {
         itemIds: b.itemIds,
@@ -607,7 +613,7 @@ router.post('/return-batch', requireStockOperator, async (req, res) => {
         notes: clean(b.notes),
         performedBy: req.user?.name || 'Unknown',
       })
-    })
+    }))
     res.status(201).json(result)
   } catch (e) {
     if (!(e instanceof HttpError)) console.error(e)
@@ -631,8 +637,8 @@ function bulkHandler(fn, label) {
       const { result, replayed } = await runOnce(
         req.user?.id || req.user?.username || req.user?.name || 'user',
         b.requestId,
-        JSON.stringify([req.siteId, b.lines, b.recipient, b.department, b.source, b.eventId, b.vendor, b.notes, b.eventPhase ?? null, b.equipment ?? null, b.reference ?? null, b.handedBy ?? null]),
-        () => withTransaction((client) => fn(client, { ...b, siteId: req.siteId, performedBy: req.user?.name || 'Unknown' }))
+        JSON.stringify([req.siteId, b.lines, b.recipient, b.department, b.source, b.eventId, b.vendor, b.notes, b.eventPhase ?? null, b.equipment ?? null, b.reference ?? null, b.handedBy ?? null, b.occurredAt ?? null]),
+        () => withTransaction(stamped(req, (client) => fn(client, { ...b, siteId: req.siteId, performedBy: req.user?.name || 'Unknown' }), b))
       )
       res.status(replayed ? 200 : 201).json({ ...result, replayed })
     } catch (e) {
@@ -667,6 +673,8 @@ router.post('/', requireStockOperator, async (req, res) => {
     if (eventId && !isUuid(eventId)) return res.status(400).json({ error: 'Invalid event' })
     // these sources are written only by the Recovered Parts screens (they check the category, assessment and who may do it)
     if (type !== 'return' && (OUTCOME_SOURCES.includes(source) || source === REPAIRED_SOURCE)) return res.status(400).json({ error: 'Invalid source' })
+    // and these only by Faults & Missing
+    if (FAULT_SOURCES.includes(source)) return res.status(400).json({ error: 'Invalid source' })
     if (type === 'issue' && !recipient) return res.status(400).json({ error: 'Recipient is required' })
     if (type === 'issue' && source === 'event' && !eventId) return res.status(400).json({ error: 'Select the event' })
     if (!Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
@@ -679,7 +687,7 @@ router.post('/', requireStockOperator, async (req, res) => {
       return res.status(400).json({ error: 'Unit quantity must be a number greater than 0' })
     }
 
-    const result = await withTransaction(async (client) => {
+    const result = await withTransaction(stamped(req, async (client) => {
       // parts handed back by a department: tidy the department spelling and read the repair details
       let parts = { equipment: null, reference: null, counterparty: null }
       if (type === 'receive' && source === RECEIVE_SOURCE) {
@@ -818,7 +826,7 @@ router.post('/', requireStockOperator, async (req, res) => {
       )
       if (eventPhase && (await tagEventPhase(client, [txnRes.rows[0].id], eventPhase))) txnRes.rows[0].event_phase = eventPhase
       return txnRes.rows[0]
-    })
+    }))
 
     // `ids` = every ledger line this request wrote (a return can be split over several), for "Undo"
     res.status(201).json({ ...mapTxn(result), ids: result._ids || [result.id] })
@@ -851,6 +859,96 @@ router.post('/undo', requireStockOperator, async (req, res) => {
     if (e instanceof HttpError || Number.isInteger(e.status)) return res.status(e.status).json({ error: e.message })
     console.error(e)
     res.status(500).json({ error: 'Failed to undo' })
+  }
+})
+
+/**
+ * POST /reassign  (admin) – change WHERE issued / returned stock went (site or an event, and the event period) on one or
+ * many ledger lines, without deleting anything. Stock is never touched (see services/reassign.js).
+ *   body: { ids: [uuid], to: { source: 'site'|'event', eventId?, eventPhase? } }          one place for all lines
+ *     or  { changes: [{ id, to: {...} }] }                                                 per-line places (used by Undo)
+ * Answers { count, lines:[{ id, itemId, itemName, type, before, after }] }; `before` is what Undo sends back.
+ */
+router.post('/reassign', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {}
+    let changes
+    if (Array.isArray(b.changes)) changes = b.changes
+    else if (Array.isArray(b.ids)) changes = b.ids.map((id) => ({ id, to: b.to }))
+    else return res.status(400).json({ error: 'Select at least one entry' })
+    const out = await withTransaction(async (client) => {
+      const r = await reassignLedgerLines(client, { siteId: req.siteId, changes })
+      if (!r.changed.length) return r
+      const events = new Map()
+      const evIds = [...new Set(r.changed.flatMap((l) => [l.before.eventId, l.after.eventId]).filter(Boolean))]
+      if (evIds.length) {
+        const { rows } = await client.query('SELECT id, name FROM events WHERE id = ANY($1::uuid[])', [evIds])
+        for (const e of rows) events.set(e.id, e.name)
+      }
+      const place = (p) => (p.eventId ? `Event: ${events.get(p.eventId) || 'deleted event'}` : 'Site') + (p.eventPhase ? ` (${p.eventPhase})` : '')
+      const froms = [...new Set(r.changed.map((l) => place(l.before)))]
+      const tos = [...new Set(r.changed.map((l) => place(l.after)))]
+      const names = [...new Set(r.changed.map((l) => l.itemName))]
+      const label = names.length === 1 ? names[0] : `${names.length} items`
+      await recordAudit(client, req, {
+        action: 'ledger.reassigned',
+        entityType: 'ledger',
+        entityId: r.changed.length === 1 ? r.changed[0].id : undefined,
+        entityLabel: r.changed.length === 1 ? `${r.changed[0].itemName} (${r.changed[0].sku})` : `${r.changed.length} ledger entries`,
+        summary: `Moved ${r.changed.length} ${r.changed.length === 1 ? 'entry' : 'entries'} (${label}) from ${froms.join(' / ')} to ${tos.join(' / ')}; stock unchanged`,
+        changes: { 'Issued for': { from: froms.join(' / '), to: tos.join(' / ') } },
+        details: {
+          lines: r.changed.slice(0, 60).map((l) => ({
+            id: l.id, item: l.itemName, sku: l.sku, type: l.type, quantity: l.quantity,
+            from: place(l.before), to: place(l.after),
+          })),
+          total: r.changed.length,
+        },
+      })
+      return r
+    })
+    res.json({ count: out.count, lines: out.lines })
+  } catch (e) {
+    if (e instanceof HttpError || Number.isInteger(e.status)) return res.status(e.status).json({ error: e.message })
+    console.error(e)
+    res.status(500).json({ error: 'Failed to move the entries' })
+  }
+})
+
+/**
+ * GET /:id/batch  (admin) – the other lines saved together with this one (a bulk issue writes all its lines in one
+ * database transaction, so they share the exact same time, person, recipient and place). Lets the history screen offer
+ * "fix all N lines from this save at once". Plain lines only; at most 200.
+ */
+router.get('/:id/batch', requireAdmin, async (req, res) => {
+  try {
+    const { rows } = await query(
+      `SELECT s.id, s.item_id, s.type, s.unit_quantity, s.quantity, s.unit_id, s.event_id, s.source, to_jsonb(s)->>'event_phase' AS event_phase,
+              i.name AS item_name, i.sku, u.abbreviation AS unit_abbr,
+              (s.id = t.id) AS is_this
+       FROM transactions t
+       JOIN items ti ON ti.id = t.item_id AND ti.site_id = $2
+       JOIN transactions s ON s.type = t.type AND s.created_at = t.created_at AND s.performed_by = t.performed_by
+            AND s.recipient IS NOT DISTINCT FROM t.recipient AND s.department IS NOT DISTINCT FROM t.department
+            AND s.event_id IS NOT DISTINCT FROM t.event_id AND s.source IS NOT DISTINCT FROM t.source
+            AND s.component_id IS NULL AND s.parent_txn_id IS NULL AND s.fault_id IS NULL
+       JOIN items i ON i.id = s.item_id AND i.site_id = $2
+       LEFT JOIN units u ON u.id = s.unit_id
+       WHERE t.id = $1 AND t.type IN ('issue', 'return') AND COALESCE(t.source, 'site') IN ('site', 'event')
+       ORDER BY i.name, s.id
+       LIMIT 200`,
+      [req.params.id, req.siteId]
+    )
+    res.json({
+      lines: rows.map((r) => ({
+        id: r.id, itemId: r.item_id, itemName: r.item_name, sku: r.sku, type: r.type,
+        unitQuantity: Number(r.unit_quantity), unit: r.unit_abbr || '', isThis: r.is_this,
+        eventId: r.event_id || null, eventPhase: r.event_phase || null,
+      })),
+    })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to look up the other lines' })
   }
 })
 
@@ -904,6 +1002,26 @@ router.patch('/:id', requireAdmin, async (req, res) => {
           : t.event_id,
       }
 
+      // An issue / return is "for the site" or "for an event", never a half-way state: the source follows the event, so a
+      // line can no longer say "site" while carrying an event (or "event" with none). Free-text sources stay for receipts.
+      const PLACE = ['site', 'event']
+      if ((t.type === 'issue' || t.type === 'return')
+          && (!t.source || PLACE.includes(t.source)) && (!next.source || PLACE.includes(next.source))
+          && (b.eventId !== undefined || b.source !== undefined)) {
+        next.source = next.event_id ? 'event' : 'site'
+      }
+
+      // Faults & Missing owns its ledger lines: only the notes may be edited, and no other line may pose as one
+      const sourceChanged = (next.source || null) !== (t.source || null)
+      if (sourceChanged && (FAULT_SOURCES.includes(t.source) || FAULT_SOURCES.includes(next.source))) {
+        throw new HttpError(400, 'That source is set by Faults & Missing and can’t be changed here')
+      }
+      const retiming = b.restoreOriginalTime === true || !!b.occurredAt
+      const otherChange = Object.keys(next).some((k) => k !== 'notes' && (next[k] || null) !== (t[k] || null))
+      if ((retiming || otherChange) && (await linkedToRegister(client, [t.fault_id]))) {
+        throw new HttpError(409, LINKED_MESSAGE)
+      }
+
       // Recovered-parts lines (received from a department, disposed of, exchanged) are what the register is built from:
       // their source can never be changed, and no other line may be turned into one.
       if ((next.source || null) !== (t.source || null)
@@ -949,7 +1067,8 @@ router.patch('/:id', requireAdmin, async (req, res) => {
           changes[label] = { from: before, to: after }
         }
       }
-      if (!Object.keys(changes).length) {
+      const wantsTime = b.restoreOriginalTime === true || (b.occurredAt !== undefined && b.occurredAt !== null && b.occurredAt !== '')
+      if (!Object.keys(changes).length && !wantsTime) {
         // nothing changed – return current row without writing audit
         const { rows: mapped } = await client.query(
           `SELECT t.*, kc.name AS component_name FROM transactions t
@@ -992,12 +1111,24 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         }
       }
 
+      // Admin: change WHEN the line happened (kit lines move together with their set). Checked against the rest of the history.
+      const moved = await retimeLine(client, t, b, req.user)
+      if (moved) changes['Date & time'] = { from: moved.from, to: moved.to }
+      if (!Object.keys(changes).length) {
+        const { rows: same } = await client.query(
+          `SELECT t.*, kc.name AS component_name FROM transactions t
+           LEFT JOIN kit_components kc ON kc.id = t.component_id WHERE t.id = $1`,
+          [req.params.id]
+        )
+        return mapTxn(same[0])
+      }
+
       await recordAudit(client, req, {
-        action: 'ledger.updated',
+        action: moved ? 'ledger.retimed' : 'ledger.updated',
         entityType: 'ledger',
         entityId: req.params.id,
         entityLabel: `${t.item_name} (${t.sku})`,
-        summary: `Edited details on the ${t.type} of ${Number(t.quantity)} ${t.item_name}`.replace(/\s+/g, ' '),
+        summary: `${moved ? 'Changed the date & time of' : 'Edited details on'} the ${t.type} of ${Number(t.quantity)} ${t.item_name}`.replace(/\s+/g, ' '),
         changes,
         details: {
           type: t.type,
@@ -1005,7 +1136,8 @@ router.patch('/:id', requireAdmin, async (req, res) => {
           item: t.item_name,
           sku: t.sku,
           recordedBy: t.performed_by,
-          recordedAt: t.created_at,
+          recordedAt: t.recorded_at || t.created_at,
+          ...(moved ? { linesMoved: moved.ids.length } : {}),
         },
       })
 

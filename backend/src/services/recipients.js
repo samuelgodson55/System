@@ -14,7 +14,7 @@
  * recorded under a wrong department, edit the recipient (see updateRecipient).
  *
  * A whole department can be renamed (or folded into another) in one step: see renameDepartment.
- * Duplicate people (the same person entered twice by mistake) are found by listDuplicatePeople and
+ * Duplicate people (the same person entered twice by mistake) are suggested by duplicateNames.js and
  * folded together by mergeRecipients.
  *
  * Every writer takes the same advisory lock FIRST, before any item/ledger row locks.
@@ -22,7 +22,6 @@
 import { pool } from '../db/pool.js'
 import { HttpError } from './kits.js'
 import { wordSearchClause, isUuid } from '../middleware/validate.js'
-import { findDuplicateGroups } from './duplicateNames.js'
 
 const LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('recipients_write'))"
 const SYNC_EVERY_MS = 5 * 60 * 1000
@@ -377,6 +376,47 @@ export async function renameDepartment(client, body = {}) {
 }
 
 /**
+ * Fold several departments into one, all or nothing (call inside a transaction). Each follows the same rules as
+ * renameDepartment with merge=true.
+ */
+export async function mergeDepartments(client, { into, from, applyToHistory } = {}) {
+  const target = String(into ?? '').trim()
+  const keep = normName(target)
+  const sources = Array.isArray(from) ? from.map((n) => String(n ?? '').trim()) : []
+  if (!keep || !sources.length || sources.some((n) => !n)) {
+    throw new HttpError(400, 'Choose the department to keep and at least one to merge into it')
+  }
+  if (sources.length > 100) throw new HttpError(400, 'Merge at most 100 departments at a time')
+  await client.query(LOCK_SQL)
+
+  // the kept name too, when it has stray inner spaces: it is tidied along with the rest
+  const todo = new Map([target, ...sources].map((n) => [n.toLowerCase(), n]))
+  todo.delete(keep.toLowerCase())
+  if (!todo.size) throw new HttpError(400, 'Choose at least one different department to merge')
+
+  const exists = await client.query(
+    `SELECT 1 FROM recipients WHERE lower(btrim(department)) = lower($1)
+     UNION ALL SELECT 1 FROM transactions WHERE lower(btrim(department)) = lower($1) LIMIT 1`,
+    [target]
+  )
+  if (!exists.rows.length) throw new HttpError(404, 'This department no longer exists. Refresh and try again.')
+
+  let department = keep
+  let peopleUpdated = 0
+  let ledgerLinesUpdated = 0
+  const people = new Set()
+  for (const name of todo.values()) {
+    const res = await renameDepartment(client, { from: name, to: keep, merge: true, applyToHistory })
+    department = res.department
+    peopleUpdated += res.peopleUpdated
+    ledgerLinesUpdated += res.ledgerLinesUpdated
+    res.people.forEach((p) => people.add(p))
+  }
+  const mergedNames = sources.filter((n) => n.toLowerCase() !== target.toLowerCase())
+  return { department, mergedNames, people: [...people], peopleUpdated, ledgerLinesUpdated }
+}
+
+/**
  * Every saved person with how many ledger lines carry their name (all sites), A-Z. Admin screens only.
  */
 export async function listPeople() {
@@ -390,11 +430,6 @@ export async function listPeople() {
      ORDER BY lower(r.name), r.name`
   )
   return rows.map((r) => ({ id: r.id, name: r.name, department: r.department || '', lines: r.lines }))
-}
-
-/** Groups of people who are probably the same person entered twice (suggestions only). */
-export async function listDuplicatePeople() {
-  return findDuplicateGroups(await listPeople())
 }
 
 /**

@@ -233,8 +233,8 @@ router.get('/stats', async (req, res) => {
                     COUNT(*) FILTER (WHERE quantity <= reorder_level) AS low
              FROM items WHERE site_id = $1`, [req.siteId]),
       query(`SELECT COUNT(*) FILTER (WHERE parent_txn_id IS NULL) AS total,
-                    COUNT(*) FILTER (WHERE parent_txn_id IS NULL AND type = 'receive') AS receives,
-                    COUNT(*) FILTER (WHERE parent_txn_id IS NULL AND type = 'issue') AS issues
+                    COUNT(*) FILTER (WHERE parent_txn_id IS NULL AND type = 'receive' AND COALESCE(source, '') <> 'restocked') AS receives,
+                    COUNT(*) FILTER (WHERE parent_txn_id IS NULL AND type = 'issue' AND COALESCE(source, '') NOT IN ('faulty', 'missing', 'unaccounted')) AS issues
              FROM transactions
              WHERE item_id IN (SELECT id FROM items WHERE site_id = $1)`, [req.siteId]),
     ])
@@ -260,7 +260,7 @@ router.get('/stats', async (req, res) => {
  * letters of the category. Runs inside the create transaction under an advisory lock so
  * two simultaneous creates cannot be handed the same number.
  */
-async function generateSku(db, category, siteId) {
+export async function generateSku(db, category, siteId) {
   await db.query("SELECT pg_advisory_xact_lock(hashtext('items_sku_generate'))")
   let prefix
   const { rows } = await db.query(

@@ -64,14 +64,13 @@ function deletionVariants(key, depth) {
   return out
 }
 
-const allowedTypos = (key) => (key.length >= 9 ? 1 : 0)
-
 /**
  * people: [{ id, name, ... }] → groups of 2+ likely duplicates, each [{ ...person }], biggest first.
  * Uses union-find so "A~B" and "B~C" end up in one group.
  */
-export function findDuplicateGroups(people, { maxPeople = 6000 } = {}) {
-  const list = people.slice(0, maxPeople).map((p) => ({ p, key: sortedKey(p.name) })).filter((x) => x.key)
+export function findDuplicateGroups(people, { maxPeople = 6000, keyOf = sortedKey, minTypoLength = 9 } = {}) {
+  const allowedTypos = (key) => (key.length >= minTypoLength ? 1 : 0)
+  const list = people.slice(0, maxPeople).map((p) => ({ p, key: keyOf(p.name) })).filter((x) => x.key)
   const parent = list.map((_, i) => i)
   const find = (i) => {
     while (parent[i] !== i) {
@@ -145,3 +144,32 @@ export function findDuplicateGroups(people, { maxPeople = 6000 } = {}) {
     })
     .sort((a, b) => b.people.length - a.people.length || a.people[0].name.localeCompare(b.people[0].name))
 }
+
+/** "Cables" = "cable", "Accessories" = "accessory", "Boxes" = "box" (only used to compare, never saved) */
+const singular = (w) =>
+  w.length < 4 ? w : w.replace(/ies$/, 'y').replace(/(ch|sh|x|ss)es$/, '$1').replace(/([^su])s$/, '$1')
+
+/** Category comparison key: also treats "&" as "and", punctuation as a space, and plurals as singulars. */
+export const categoryKey = (v) =>
+  sortedKey(String(v ?? '').replace(/&/g, ' and ').replace(/[^\p{L}\p{M}\p{N}\s']/gu, ' '))
+    .split(' ')
+    .map(singular)
+    .sort()
+    .join(' ')
+
+/** categories: [{ id, name }] → [{ reason, ids }] of likely duplicates. Suggestions only. */
+export const findDuplicateCategories = (categories) =>
+  findDuplicateGroups(categories, { keyOf: categoryKey, minTypoLength: 7 }).map((g) => ({
+    reason: g.reason,
+    ids: g.people.map((c) => c.id),
+  }))
+
+/** Department comparison key: like categories, and "IT", "IT Dept" and "IT Department" are the same. */
+export const departmentKey = (v) => categoryKey(String(v ?? '').replace(/\b(department|dept)\b\.?/gi, ' '))
+
+/** departments: [{ name }] → [{ reason, names }] of likely duplicates. Suggestions only. */
+export const findDuplicateDepartments = (departments) =>
+  findDuplicateGroups(departments, { keyOf: departmentKey, minTypoLength: 7 }).map((g) => ({
+    reason: g.reason,
+    names: g.people.map((d) => d.name),
+  }))

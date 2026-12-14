@@ -13,7 +13,7 @@ import { authenticate, requireAuditViewer } from '../middleware/auth.js'
 import {
   ACTION_LIST, CATEGORY_LIST, ENTITY_TYPES, listAudit, listAuditActors, readAuditQuery,
 } from '../services/audit.js'
-import { query } from '../db/pool.js'
+import { isTimeZone } from '../services/timezones.js'
 
 const router = Router()
 router.use(authenticate, requireAuditViewer)
@@ -43,8 +43,7 @@ router.get('/', async (req, res) => {
   try {
     const filter = readAuditQuery(req.query, badRequest)
     if (filter.tz !== 'UTC') {
-      const known = await query('SELECT 1 FROM pg_timezone_names WHERE name = $1', [filter.tz])
-      if (!known.rows.length) throw badRequest('Unknown time zone')
+      if (!(await isTimeZone(filter.tz))) throw badRequest('Unknown time zone')
     }
     res.setHeader('Cache-Control', 'no-store')
     res.json(await listAudit(filter, { page: req.query.page, limit: req.query.limit }))

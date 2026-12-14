@@ -14,6 +14,8 @@ export function mapTxn(r) {
     notes: r.notes,
     performedBy: r.performed_by,
     createdAt: r.created_at,
+    // set only when an administrator recorded the line as of an earlier moment: when it was really entered
+    recordedAt: r.recorded_at || null,
     // Kit tracing: set when the line concerns one component of a kit, and
     // parentTxnId links component lines created by a whole-kit issue/return
     // back to the kit-level line.
@@ -26,5 +28,7 @@ export function mapTxn(r) {
     equipment: r.equipment || null,
     reference: r.reference || null,
     counterparty: r.counterparty || null,
+    // set on lines made from Faults & Missing (they are corrected there)
+    faultId: r.fault_id || null,
   }
 }

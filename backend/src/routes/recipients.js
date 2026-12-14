@@ -6,8 +6,9 @@ import { recordAudit, diffFields, listFields } from '../services/audit.js'
 import { HttpError } from '../services/kits.js'
 import {
   syncRecipientsFromLedger, listRecipients, updateRecipient, recipientLedgerDepartments, listDepartmentConflicts,
-  listDepartments, renameDepartment, listPeople, listDuplicatePeople, mergeRecipients,
+  listDepartments, renameDepartment, mergeDepartments, listPeople, mergeRecipients,
 } from '../services/recipients.js'
+import { findDuplicateGroups, findDuplicateDepartments } from '../services/duplicateNames.js'
 
 const router = Router()
 router.use(authenticate)
@@ -40,12 +41,33 @@ router.get('/conflicts', async (_req, res) => {
 })
 
 /** GET /api/recipients/departments → [{ name, people, ledgerLines }]  (admin: counts span all sites) */
-router.get('/departments', requireAdmin, async (_req, res) => {
+router.get('/departments', requireAdmin, async (req, res) => {
   try {
     await syncRecipientsFromLedger()
-    res.json(await listDepartments())
+    const departments = await listDepartments()
+    res.json(req.query.duplicates ? { departments, duplicates: findDuplicateDepartments(departments) } : departments)
   } catch (e) {
     fail(res, e, 'Failed to load departments')
+  }
+})
+
+/** POST /api/recipients/departments/merge { into, from[], applyToHistory? }  (admin only) */
+router.post('/departments/merge', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const out = await mergeDepartments(c, req.body || {})
+      await recordAudit(c, req, {
+        action: 'department.renamed', entityType: 'department', entityId: out.department, entityLabel: out.department,
+        summary: `Merged ${out.mergedNames.map((n) => `"${n}"`).join(', ')} into the department "${out.department}"`,
+        details: {
+          merged: true, mergedDepartments: out.mergedNames, people: out.people, peopleUpdated: out.peopleUpdated,
+          ledgerLinesUpdated: out.ledgerLinesUpdated, appliedToHistory: req.body?.applyToHistory !== false,
+        },
+      })
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to merge departments')
   }
 })
 
@@ -77,22 +99,13 @@ router.post('/departments/rename', requireAdmin, async (req, res) => {
 })
 
 /** GET /api/recipients/people → [{ id, name, department, lines }]  (admin: line counts span all sites) */
-router.get('/people', requireAdmin, async (_req, res) => {
+router.get('/people', requireAdmin, async (req, res) => {
   try {
     await syncRecipientsFromLedger()
-    res.json(await listPeople())
+    const people = await listPeople()
+    res.json(req.query.duplicates ? { people, duplicates: findDuplicateGroups(people) } : people)
   } catch (e) {
     fail(res, e, 'Failed to load people')
-  }
-})
-
-/** GET /api/recipients/duplicates → [{ reason, people: [{ id, name, department, lines }] }]  (admin) */
-router.get('/duplicates', requireAdmin, async (_req, res) => {
-  try {
-    await syncRecipientsFromLedger()
-    res.json(await listDuplicatePeople())
-  } catch (e) {
-    fail(res, e, 'Failed to look for duplicate people')
   }
 })
 

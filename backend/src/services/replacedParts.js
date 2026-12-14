@@ -177,6 +177,7 @@ async function loadBatches(db, items) {
        LEFT JOIN (SELECT source_txn_id, SUM(quantity) AS qty FROM transactions
                   WHERE item_id = ANY($1::uuid[]) AND type = 'issue' AND source_txn_id IS NOT NULL GROUP BY 1) o ON o.source_txn_id = t.id
        WHERE t.item_id = ANY($1::uuid[]) AND t.type = 'receive' AND t.component_id IS NULL
+         AND t.source IS DISTINCT FROM 'restocked' -- added back from Faults & Missing: not a new batch of recovered parts
      ) r
      JOIN items i ON i.id = r.item_id
      WHERE r.newer_qty < i.quantity
@@ -376,7 +377,7 @@ export async function departmentNames(db, siteId) {
  * What has happened to recovered parts (reissued, repair, exchanged, disposed of): the ledger lines, newest first, with the item and who authorised it.
  * Filters: search (item, SKU, reference, people, notes), kind (one of OUTCOMES), from / to (calendar days).
  */
-export async function clearedHistory(db, { siteId, search = '', kind = '', from = '', to = '', page = 1, limit = 25 }) {
+export async function clearedHistory(db, { siteId, search = '', kind = '', from = '', to = '', tz = 'UTC', page = 1, limit = 25 }) {
   const params = [siteId]
   const where = [
     `i.site_id = $1`,
@@ -385,8 +386,9 @@ export async function clearedHistory(db, { siteId, search = '', kind = '', from 
     `t.source IN ('disposed', 'exchanged', 'reissued', 'repair')`,
   ]
   if (kind && OUTCOME_SOURCES.includes(kind)) { params.push(kind); where.push(`t.source = $${params.length}`) }
-  if (from) { params.push(from); where.push(`t.created_at >= $${params.length}::date`) }
-  if (to) { params.push(to); where.push(`t.created_at < ($${params.length}::date + 1)`) }
+  // a day is the viewer's own day (see routes/transactions.js)
+  if (from) { params.push(from, tz); where.push(`t.created_at >= ($${params.length - 1}::date)::timestamp AT TIME ZONE $${params.length}`) }
+  if (to) { params.push(to, tz); where.push(`t.created_at < ($${params.length - 1}::date + 1)::timestamp AT TIME ZONE $${params.length}`) }
   const wordSql = wordSearchClause(
     params, String(search || ''),
     (ph) => `i.name ILIKE ${ph} OR i.sku ILIKE ${ph} OR COALESCE(t.reference,'') ILIKE ${ph}
@@ -712,12 +714,26 @@ export async function finishRepair(client, { siteId, id, repaired, scrapped, not
 }
 
 /** 'YYYY-MM-DD' -> a timestamp at noon UTC of that day (so it reads as that day anywhere); '' / undefined -> null. Not in the future. */
-function receivedStamp(day) {
+/** The furthest-ahead time zone on Earth is UTC+14, so a calendar day up to this far ahead of UTC may still be "today" somewhere. */
+const MAX_ZONE_AHEAD_MS = 14 * 3600 * 1000
+
+/**
+ * 'YYYY-MM-DD' typed as "date received" -> the moment to store (noon UTC of that day), or null for "leave as it is".
+ * - The check "not in the future" is made against the furthest-ahead time zone, not the server's own UTC date:
+ *   the browser's "today" is the person's local day, and a person at UTC+1 who picks today in the first hour after
+ *   midnight would otherwise be told their date is in the future.
+ * - Noon UTC of today can still be a few hours ahead of the clock, and a receipt must never be dated in the future
+ *   (reports and "waiting time" would run backwards), so the stamp is capped at the current moment.
+ */
+export function receivedStamp(day, now = new Date()) {
   const v = String(day ?? '').trim()
   if (!v) return null
   if (!isCalendarDate(v)) throw new HttpError(400, 'The date received must be a date (YYYY-MM-DD)')
-  if (v > new Date().toISOString().slice(0, 10)) throw new HttpError(400, 'The date received cannot be in the future')
-  return `${v}T12:00:00Z`
+  if (v > new Date(now.getTime() + MAX_ZONE_AHEAD_MS).toISOString().slice(0, 10)) {
+    throw new HttpError(400, 'The date received cannot be in the future')
+  }
+  const noon = new Date(`${v}T12:00:00Z`)
+  return (noon.getTime() > now.getTime() ? now : noon).toISOString()
 }
 
 /**

@@ -398,7 +398,7 @@ export function repackableSets(comps) {
  * pieces between the "loose" pool and the complete-set count – total pieces never change.
  * Returns how many sets were formed (0 when nothing to do).
  */
-async function autoRepack(client, itemId) {
+export async function autoRepack(client, itemId) {
   const { rows: comps } = await client.query(
     `SELECT * FROM kit_components WHERE kit_id = $1 AND is_active
      ORDER BY position, name FOR UPDATE`,
@@ -568,7 +568,7 @@ export async function syncComponents(client, kitId, list) {
       `SELECT
          (SELECT COUNT(*) FROM transactions WHERE component_id=$1)::int AS used,
          COALESCE((SELECT SUM(CASE WHEN type='issue' THEN quantity WHEN type='return' THEN -quantity ELSE 0 END)
-                   FROM transactions WHERE component_id=$1),0) AS net`,
+                   FROM transactions WHERE component_id=$1 AND recipient IS NOT NULL AND recipient <> ''),0) AS net`,
       [c.id]
     )
     if (Number(rows[0].net) > 0) {

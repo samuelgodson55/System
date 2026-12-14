@@ -13,8 +13,10 @@ import { query } from '../db/pool.js'
 import { hasEventPhaseColumn } from './eventPhase.js'
 import { isUuid, wordSearchClause } from '../middleware/validate.js'
 import { listOutstanding } from './outstanding.js'
+import { tidyQty } from './itemUnits.js'
 import { canSwitchSites } from './accounts.js'
 import { ACTIONS, ENTITY_TYPES, CATEGORIES as AUDIT_CATEGORIES, auditFilter } from './audit.js'
+import { isTimeZone } from './timezones.js'
 
 export class ExportError extends Error {
   constructor(status, message) {
@@ -80,6 +82,7 @@ export async function parseParams(q = {}) {
     faultStatus: str(q.faultStatus, 20) || 'all',
     department: str(q.department, 120),
     usability: str(q.usability, 20),
+    kind: str(q.kind, 20),
     // audit-log export only
     action: str(q.action, 60),
     actor: str(q.actor, 36),
@@ -96,6 +99,7 @@ export async function parseParams(q = {}) {
   if (p.status && !EVENT_STATUSES.includes(p.status)) throw bad('Unknown event status')
   if (!['all', 'open', 'resolved'].includes(p.faultStatus)) throw bad('Unknown fault status')
   if (p.usability && !['usable', 'unusable'].includes(p.usability)) throw bad('Unknown usability')
+  if (p.kind && !['fault', 'missing', 'unaccounted'].includes(p.kind)) throw bad('Unknown kind')
   if (!OUT_TYPES.includes(p.outType)) throw bad('Unknown outstanding type')
   if (p.action && !ACTIONS[p.action]) throw bad('Unknown audit action')
   if (p.actor && !isUuid(p.actor)) throw bad('Invalid person')
@@ -104,8 +108,7 @@ export async function parseParams(q = {}) {
   if (p.itemId && !isUuid(p.itemId)) throw bad('Invalid item id')
   if (p.eventId && !isUuid(p.eventId)) throw bad('Invalid event id')
   if (p.tz !== 'UTC') {
-    const r = await query('SELECT 1 FROM pg_timezone_names WHERE name = $1', [p.tz])
-    if (!r.rows.length) throw bad('Unknown time zone')
+    if (!(await isTimeZone(p.tz))) throw bad('Unknown time zone')
     // PostgreSQL knows a few zone names that Node's Intl does not; catch that here, as a clean 400,
     // instead of crashing half-way through a streamed download when the first date is formatted.
     try {
@@ -568,7 +571,7 @@ async function* receiptRows(p) {
         piece: text(r.piece),
         qty: kit ? num(r.quantity) : num(r.unit_quantity),
         unit: kit ? (r.component_id ? 'pcs' : 'sets') : text(r.unit),
-        source: r.source === 'head_office' ? 'Head Office' : r.source === 'department' ? `Department${r.department ? `: ${r.department}` : ''}` : r.source === 'repaired' ? 'Back from repair' : 'Vendor',
+        source: r.source === 'head_office' ? 'Head Office' : r.source === 'department' ? `Department${r.department ? `: ${r.department}` : ''}` : r.source === 'repaired' ? 'Back from repair' : r.source === 'restocked' ? 'Back in stock' : 'Vendor',
         vendor: text(r.vendor),
         equipment: text(r.equipment),
         reference: text(r.reference),
@@ -591,7 +594,7 @@ async function receiptsOverview(p) {
     `SELECT COUNT(*) AS total,
             COUNT(DISTINCT t.item_id) AS items,
             COUNT(*) FILTER (WHERE t.source = 'head_office') AS head_office,
-            COUNT(*) FILTER (WHERE t.source IS DISTINCT FROM 'head_office') AS vendors,
+            COUNT(*) FILTER (WHERE COALESCE(t.source, '') NOT IN ('head_office', 'restocked')) AS vendors,
             COUNT(DISTINCT NULLIF(btrim(t.vendor), '')) AS vendor_names,
             to_char(MIN(t.created_at) AT TIME ZONE $1, 'YYYY-MM-DD') AS first_day,
             to_char(MAX(t.created_at) AT TIME ZONE $1, 'YYYY-MM-DD') AS last_day
@@ -616,7 +619,8 @@ async function* faultRows(p) {
   const add = (sql, v) => { args.push(v); where.push(sql.replace('?', `$${args.length}`)) }
   add('i.site_id = ?', p.siteId)
   if (p.faultStatus !== 'all') add('f.status = ?', p.faultStatus)
-  if (p.usability) add('f.usability = ?', p.usability)
+  if (p.kind) add('f.kind = ?', p.kind)
+  if (p.usability) { add('f.usability = ?', p.usability); where.push("f.kind = 'fault'") }
   if (p.itemId) add('f.item_id = ?', p.itemId)
   if (p.from) add(`f.reported_at >= (?::date)::timestamp AT TIME ZONE $1`, p.from)
   if (p.to) add(`f.reported_at < (?::date + 1)::timestamp AT TIME ZONE $1`, p.to)
@@ -624,7 +628,7 @@ async function* faultRows(p) {
     args,
     p.search,
     (ph) => `i.name ILIKE ${ph} OR i.sku ILIKE ${ph} OR f.description ILIKE ${ph} OR kc.name ILIKE ${ph}
-      OR f.found_with ILIKE ${ph} OR f.workaround ILIKE ${ph}`
+      OR f.found_with ILIKE ${ph} OR f.workaround ILIKE ${ph} OR f.returned_by ILIKE ${ph}`
   )
   if (faultWordSql) where.push(faultWordSql)
   const { rows } = await query(
@@ -640,24 +644,33 @@ async function* faultRows(p) {
      ORDER BY f.reported_at DESC, f.id`,
     args
   )
-  const RES = { repaired: 'Repaired', replaced: 'Replaced', written_off: 'Written off', no_fault: 'No fault found' }
+  const RES = { repaired: 'Repaired', replaced: 'Replaced', written_off: 'Written off', no_fault: 'No fault found', found: 'Found and returned' }
+  const KIND = { fault: 'Fault', missing: 'Missing', unaccounted: 'Unaccounted' }
+  // how a missing / unaccounted record ended (same words as on screen)
+  const LOST_RES = { no_fault: 'Recorded in error', replaced: 'Replaced and returned' }
   yield rows.map((r) => ({
     reported: text(r.rep_txt),
+    kind: KIND[r.kind] || 'Fault',
     sku: r.sku,
     item: r.item,
     piece: text(r.piece),
     qty: num(r.quantity_affected),
     unit: r.item_type === 'kit' ? (r.component_id ? 'pcs' : 'sets') : text(r.base_unit),
     fault: r.description,
-    canIssue: r.usability === 'usable' ? 'Yes - usable with fault' : 'No - out of service',
+    canIssue: r.kind !== 'fault' ? 'No - not in the store' : r.usability === 'usable' ? 'Yes - usable with fault' : 'No - out of service',
     workaround: text(r.workaround),
     foundWith: text(r.found_with),
     status: r.status === 'open' ? 'Open' : 'Resolved',
     reportedBy: text(r.reported_by),
-    resolution: r.resolution ? RES[r.resolution] || r.resolution : '',
+    resolution: r.resolution ? (r.kind !== 'fault' && LOST_RES[r.resolution]) || RES[r.resolution] || r.resolution : '',
+    returnedBy: text(r.returned_by),
     resolutionNotes: text(r.resolution_notes),
     resolved: text(r.res_txt),
     resolvedBy: text(r.resolved_by),
+    stock: [
+      Number(r.stock_held) > 0 ? `${tidyQty(r.stock_held)} taken off stock` : '',
+      Number(r.stock_returned) > 0 ? `${tidyQty(r.stock_returned)} added back` : '',
+    ].filter(Boolean).join(', '),
     daysOpen: num(r.days_open),
   }))
 }
@@ -722,10 +735,12 @@ const OVERVIEWS = {
   faults: (rows) => {
     const open = rows.filter((r) => r.status === 'Open')
     return [
-      stat('Faults reported', rows.length),
+      stat('Records', rows.length),
       stat('Open', open.length),
-      stat('Resolved', rows.length - open.length),
-      stat('Open - out of service', countBy(open, (r) => String(r.canIssue).startsWith('No'))),
+      stat('Resolved / returned', rows.length - open.length),
+      stat('Open faults - out of service', countBy(open, (r) => r.kind === 'Fault' && String(r.canIssue).startsWith('No'))),
+      stat('Open - missing', countBy(open, (r) => r.kind === 'Missing')),
+      stat('Open - unaccounted', countBy(open, (r) => r.kind === 'Unaccounted')),
       stat('Items affected', distinct(rows.map((r) => r.sku))),
       open.length ? stat('Oldest open (days)', Math.max(...open.map((r) => Number(r.daysOpen || 0)))) : null,
     ].filter(Boolean)
@@ -765,7 +780,7 @@ export function departmentHistoryFilter({ siteId, from, to, tz = 'UTC', type, it
   const conditions = [
     't.item_id IN (SELECT id FROM items WHERE site_id = $1)',
     `t.type IN ('issue', 'return')`,
-    `COALESCE(t.source, '') NOT IN ('disposed', 'exchanged', 'repair')`, // written off / at the repairer = not issued to a department
+    `COALESCE(t.source, '') NOT IN ('disposed', 'exchanged', 'repair', 'faulty', 'missing', 'unaccounted')`, // written off / at the repairer / faulty / missing = not issued to a department
     't.parent_txn_id IS NULL',
   ]
   const add = (sql, ...vals) => {
@@ -868,9 +883,10 @@ async function ledgerOverview(p) {
   const { args, where } = ledgerFilter(p)
   const { rows } = await query(
     `SELECT COUNT(*) AS total,
-            COUNT(*) FILTER (WHERE t.type = 'receive') AS receives,
-            COUNT(*) FILTER (WHERE t.type = 'issue') AS issues,
+            COUNT(*) FILTER (WHERE t.type = 'receive' AND COALESCE(t.source, '') <> 'restocked') AS receives,
+            COUNT(*) FILTER (WHERE t.type = 'issue' AND COALESCE(t.source, '') NOT IN ('faulty', 'missing', 'unaccounted')) AS issues,
             COUNT(*) FILTER (WHERE t.type = 'return') AS returns,
+            COUNT(*) FILTER (WHERE COALESCE(t.source, '') IN ('faulty', 'missing', 'unaccounted', 'restocked')) AS register_lines,
             COUNT(DISTINCT t.item_id) AS items,
             COUNT(DISTINCT NULLIF(btrim(t.recipient), '')) AS recipients,
             to_char(MIN(t.created_at) AT TIME ZONE $1, 'YYYY-MM-DD') AS first_day,
@@ -887,6 +903,8 @@ async function ledgerOverview(p) {
     stat('Received', Number(r.receives || 0)),
     stat('Issued', Number(r.issues || 0)),
     stat('Returned', Number(r.returns || 0)),
+    // stock taken off / added back from Faults & Missing: counted in Transactions, but not as received or issued
+    Number(r.register_lines || 0) > 0 ? stat('Faults & Missing stock lines', Number(r.register_lines)) : null,
     stat('Different items', Number(r.items || 0)),
     stat('Recipients', Number(r.recipients || 0)),
     r.first_day ? stat('First movement', r.first_day) : null,
@@ -924,6 +942,7 @@ export function describeFilters(dataset, p) {
   if (has('status') && p.status) out.push(`Status: ${p.status}`)
   if (has('outType') && p.outType && p.outType !== 'expected') out.push(`Stock type: ${p.outType}`)
   if (has('faultStatus') && p.faultStatus !== 'all') out.push(`Fault status: ${p.faultStatus}`)
+  if (has('kind') && p.kind) out.push(`Type: ${p.kind}`)
   if (has('usability') && p.usability) out.push(`Usability: ${p.usability}`)
   if (has('range') && (p.from || p.to)) out.push(`${dataset.rangeLabel || 'Date range'}: ${p.from || 'start'} to ${p.to || 'today'}`)
   if (has('audit')) {
@@ -1065,17 +1084,17 @@ export const DATASETS = {
     rows: eventUsageRows,
   },
   faults: {
-    title: 'Faulty items register',
-    description: 'Every reported fault: what is wrong, whether the item can still be issued (and how), who reported it and how it was resolved.',
+    title: 'Faults, missing & unaccounted register',
+    description: 'Every reported fault, missing or unaccounted item or kit piece: what is wrong, whether it can still be issued (and how), who reported it, and how it ended (repaired, found, replaced, returned or written off).',
     group: 'Faults',
-    filters: ['range', 'faultStatus', 'usability', 'search'],
+    filters: ['range', 'faultStatus', 'kind', 'usability', 'search'],
     rangeLabel: 'Reported between',
     columns: [
-      col('reported', 'Reported'), col('sku', 'SKU'), col('item', 'Item'), col('piece', 'Kit Piece'),
+      col('reported', 'Reported'), col('kind', 'Type'), col('sku', 'SKU'), col('item', 'Item'), col('piece', 'Kit Piece'),
       col('qty', 'Qty Affected'), col('unit', 'Unit'), col('fault', 'Fault'), col('canIssue', 'Can Be Issued?'),
-      col('workaround', 'Workaround / How To Use'), col('foundWith', 'Found With'), col('status', 'Status'),
+      col('workaround', 'Workaround / How To Use'), col('foundWith', 'Found / Last Seen With'), col('status', 'Status'),
       col('reportedBy', 'Reported By'), col('resolution', 'Resolution'), col('resolutionNotes', 'Resolution Notes'),
-      col('resolved', 'Resolved'), col('resolvedBy', 'Resolved By'), col('daysOpen', 'Days Open'),
+      col('returnedBy', 'Returned By'), col('resolved', 'Resolved'), col('resolvedBy', 'Resolved By'), col('stock', 'Stock'), col('daysOpen', 'Days Open'),
     ],
     rows: faultRows,
   },

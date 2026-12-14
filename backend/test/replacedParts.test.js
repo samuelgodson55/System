@@ -44,3 +44,23 @@ test('parts that left under an assessment are not counted again, and a smaller s
   assert.equal(splitByCondition(2, { reuse: 5 }, {}).reuse, 2)
   assert.equal(splitByCondition(3, {}, {}).unassessed, 3)
 })
+
+import { receivedStamp } from '../src/services/replacedParts.js'
+
+test('date received: blank leaves the date alone, a past day becomes noon UTC', () => {
+  const now = new Date('2026-12-14T21:00:00Z')
+  assert.equal(receivedStamp('', now), null)
+  assert.equal(receivedStamp('2026-12-10', now), '2026-12-10T12:00:00.000Z')
+})
+
+test('date received: the person\'s own "today" is accepted even when UTC is still on the previous day', () => {
+  const now = new Date('2026-12-14T23:30:00Z') // 00:30 on the 15th at UTC+1
+  assert.equal(receivedStamp('2026-12-15', now), now.toISOString()) // capped at now, never in the future
+})
+
+test('date received: a stamp is never later than now; a day too far ahead or a bad date is refused', () => {
+  const now = new Date('2026-12-14T08:00:00Z')
+  assert.equal(receivedStamp('2026-12-14', now), now.toISOString())
+  assert.throws(() => receivedStamp('2026-12-16', now), /future/)
+  assert.throws(() => receivedStamp('2026-02-31', now), /YYYY-MM-DD/)
+})

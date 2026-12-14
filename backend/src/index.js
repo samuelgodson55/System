@@ -23,6 +23,7 @@ import plannerRoutes from './routes/planner.js'
 import stockCountRoutes from './routes/stockCounts.js'
 import auditLogRoutes from './routes/auditLog.js'
 import replacedPartsRoutes from './routes/replacedParts.js'
+import stockImportRoutes from './routes/stockImport.js'
 
 dotenv.config()
 
@@ -107,6 +108,7 @@ app.use('/api/planner', plannerRoutes)
 app.use('/api/stock-counts', stockCountRoutes)
 app.use('/api/audit-log', auditLogRoutes)
 app.use('/api/replaced-parts', replacedPartsRoutes)
+app.use('/api/stock-import', stockImportRoutes)
 
 // An unknown API path is a JSON 404 (it used to be Express's HTML error page)
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }))

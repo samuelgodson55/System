@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canonName, sortedKey, boundedDistance, findDuplicateGroups } from '../src/services/duplicateNames.js'
+import { canonName, sortedKey, boundedDistance, findDuplicateGroups, findDuplicateCategories, findDuplicateDepartments } from '../src/services/duplicateNames.js'
 
 const p = (id, name) => ({ id, name })
 const names = (groups) => groups.map((g) => g.people.map((x) => x.id).sort())
@@ -51,4 +51,20 @@ test('stays fast with thousands of people', () => {
   const start = performance.now()
   findDuplicateGroups(many)
   assert.ok(performance.now() - start < 2000, 'took too long')
+})
+
+test('suggests duplicate categories: plurals, "&", punctuation and typos', () => {
+  const ids = (list) => findDuplicateCategories(list.map((name, i) => p(i + 1, name))).map((g) => g.ids.sort())
+  assert.deepEqual(ids(['Cable', 'Cables']), [[1, 2]])
+  assert.deepEqual(ids(['Nuts & Bolts', 'nuts and bolt']), [[1, 2]])
+  assert.deepEqual(ids(['Spare-Parts', 'Spare Parts']), [[1, 2]])
+  assert.deepEqual(ids(['Stationery', 'Stationary']), [[1, 2]])
+  assert.deepEqual(ids(['Paint', 'Print', 'Glass', 'Gas', 'Zone 1', 'Zone 2']), [])
+})
+
+test('suggests duplicate departments, ignoring the word "department"', () => {
+  const found = (list) => findDuplicateDepartments(list.map((name) => ({ name }))).map((g) => g.names.sort())
+  assert.deepEqual(found(['IT', 'IT Department', 'IT Dept.']), [['IT', 'IT Department', 'IT Dept.']])
+  assert.deepEqual(found(['Front  Office', 'Front Office']).length, 1)
+  assert.deepEqual(found(['HR', 'PR', 'Sales', 'Security']), [])
 })

@@ -12,6 +12,7 @@
 import { pool } from '../db/pool.js'
 import { HttpError } from './kits.js'
 import { readReason } from './issueHold.js'
+import { isUuid } from '../middleware/validate.js'
 
 const LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('categories_write'))"
 
@@ -198,6 +199,30 @@ export async function renameCategory(client, id, rawName, { merge = false } = {}
   }
   await client.query('UPDATE categories SET name = $1, updated_at = NOW() WHERE id = $2', [final, id])
   return { id, name: final, merged: false, itemsUpdated: moved.rowCount }
+}
+
+/**
+ * Fold several categories into one, all or nothing (call inside a transaction). Each follows the same rules as a
+ * rename onto an existing name, so an issue hold or recovered-parts tracking is never lost.
+ */
+export async function mergeCategories(client, { intoId, fromIds } = {}) {
+  const from = [...new Set(Array.isArray(fromIds) ? fromIds : [])].filter((id) => id !== intoId)
+  if (!isUuid(intoId) || !from.length || !from.every(isUuid)) {
+    throw new HttpError(400, 'Choose the category to keep and at least one to merge into it')
+  }
+  if (from.length > 100) throw new HttpError(400, 'Merge at most 100 categories at a time')
+  await client.query(LOCK_SQL)
+  const { rows } = await client.query('SELECT id, name FROM categories WHERE id = ANY($1::uuid[])', [[intoId, ...from]])
+  if (rows.length !== from.length + 1) {
+    throw new HttpError(404, 'One of these categories no longer exists. Refresh and try again.')
+  }
+  const names = new Map(rows.map((r) => [r.id, r.name]))
+  const keep = names.get(intoId)
+  let itemsUpdated = 0
+  for (const id of from) {
+    itemsUpdated += (await renameCategory(client, id, keep, { merge: true })).itemsUpdated
+  }
+  return { id: intoId, name: keep, merged: from.length, mergedNames: from.map((id) => names.get(id)), itemsUpdated }
 }
 
 /** Remove a category from the list. Refused while any item still uses it. */

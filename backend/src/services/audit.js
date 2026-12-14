@@ -58,6 +58,7 @@ export const ACTIONS = {
   'item.updated': A('items', 'Item edited'),
   'item.deleted': A('items', 'Item deleted'),
   'item.hold_changed': A('items', 'Item issue hold changed'),
+  'item.imported': A('items', 'Items imported from a spreadsheet'),
   // categories & units
   'category.renamed': A('catalogue', 'Category renamed / merged'),
   'category.deleted': A('catalogue', 'Category deleted'),
@@ -72,6 +73,11 @@ export const ACTIONS = {
   // stock records
   'ledger.deleted': A('stock', 'Ledger entry deleted (stock corrected)'),
   'ledger.updated': A('stock', 'Ledger entry details edited'),
+  'ledger.backdated': A('stock', 'Stock recorded as of an earlier date & time'),
+  'ledger.retimed': A('stock', 'Ledger entry date & time changed'),
+  'ledger.reassigned': A('stock', 'Issued stock moved between the site and an event (stock unchanged)'),
+  'stock.fault_removed': A('stock', 'Stock taken off (Faults & Missing)'),
+  'stock.fault_restored': A('stock', 'Stock added back (Faults & Missing)'),
   'parts.cleared': A('stock', 'Recovered parts disposed of / exchanged'),
   'parts.assessed': A('stock', 'Recovered parts assessed'),
   'parts.reissued': A('stock', 'Recovered parts reissued'),

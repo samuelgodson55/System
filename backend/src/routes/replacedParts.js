@@ -4,6 +4,7 @@ import { authenticate, requireAdmin, requireManager, requireStockOperator } from
 import { requireSite } from '../middleware/site.js'
 import { intParam, isCalendarDate, uuidParam } from '../middleware/validate.js'
 import { recordAudit } from '../services/audit.js'
+import { isTimeZone } from '../services/timezones.js'
 import { HttpError } from '../services/kits.js'
 import { runOnce } from '../services/idempotency.js'
 import { pendingRegister, pendingSummary, departmentNames, clearedHistory, recordOutcome, assessParts, openRepairs, finishRepair, updateReceiptDetails, completeRecords, OUTCOMES } from '../services/replacedParts.js'
@@ -61,7 +62,7 @@ router.get('/departments', async (req, res) => {
   }
 })
 
-/** GET /api/replaced-parts/cleared?search=&kind=disposed|exchanged|reissued|repair&from=&to=&page=&limit= */
+/** GET /api/replaced-parts/cleared?search=&kind=disposed|exchanged|reissued|repair&from=&to=&tz=Area/City&page=&limit= */
 router.get('/cleared', async (req, res) => {
   try {
     const from = str(req.query.from, 10)
@@ -69,12 +70,14 @@ router.get('/cleared', async (req, res) => {
     for (const [label, v] of [['from', from], ['to', to]]) {
       if (v && !isCalendarDate(v)) return res.status(400).json({ error: `"${label}" must be a date (YYYY-MM-DD)` })
     }
+    const tz = str(req.query.tz, 64) || 'UTC'
+    if ((from || to) && !(await isTimeZone(tz))) return res.status(400).json({ error: 'Unknown time zone' })
     res.json(
       await clearedHistory({ query }, {
         siteId: req.siteId,
         search: str(req.query.search),
         kind: str(req.query.kind, 20),
-        from, to,
+        from, to, tz,
         page: intParam(req.query.page, { fallback: 1, min: 1, max: 1e6 }),
         limit: intParam(req.query.limit, { fallback: 25, min: 1, max: 200 }),
       })

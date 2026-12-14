@@ -266,6 +266,52 @@ CREATE TABLE IF NOT EXISTS item_faults (
 CREATE INDEX IF NOT EXISTS idx_item_faults_item ON item_faults(item_id);
 CREATE INDEX IF NOT EXISTS idx_item_faults_status ON item_faults(status, reported_at DESC);
 
+-- Missing & unaccounted stock share the fault register (one page, one table). Additive only: every existing row becomes
+-- kind = 'fault', so nothing about today's faults changes. None of these records ever changes stock or the ledger.
+--   kind         'fault' (broken) | 'missing' (known to be gone: lost, not returned) | 'unaccounted' (a gap nobody can explain yet)
+--   returned_by  who brought a missing / unaccounted piece back (set when it is found or replaced)
+--   resolution   gains 'found' (turned up and went back to the store); 'replaced' / 'written_off' / 'no_fault' stay as they were
+-- The resolution CHECK is unnamed on old installs, so it is found and rebuilt only when it does not yet allow 'found'.
+-- A failure here is a warning, never a stop: the app (and the existing faults) keep working.
+DO $$ BEGIN
+  ALTER TABLE item_faults ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'fault'
+    CHECK (kind IN ('fault', 'missing', 'unaccounted'));
+  ALTER TABLE item_faults ADD COLUMN IF NOT EXISTS returned_by VARCHAR(200);
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'item_faults'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%resolution%' AND pg_get_constraintdef(oid) NOT LIKE '%found%'
+  ) THEN
+    EXECUTE (
+      SELECT 'ALTER TABLE item_faults DROP CONSTRAINT ' || quote_ident(conname)
+      FROM pg_constraint
+      WHERE conrelid = 'item_faults'::regclass AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%resolution%' AND pg_get_constraintdef(oid) NOT LIKE '%found%'
+      LIMIT 1
+    );
+    ALTER TABLE item_faults ADD CONSTRAINT item_faults_resolution_check
+      CHECK (resolution IS NULL OR resolution IN ('repaired', 'replaced', 'written_off', 'no_fault', 'found'));
+  END IF;
+  CREATE INDEX IF NOT EXISTS idx_item_faults_kind ON item_faults (kind, status, reported_at DESC);
+EXCEPTION WHEN others THEN
+  RAISE WARNING 'missing / unaccounted tracking could not be added to item_faults: %', SQLERRM;
+END $$;
+
+-- Optional stock movements from the register (a tick box chosen each time; see services/faultStock.js). Additive only:
+-- every existing record starts at 0 (it never moved stock) and every existing ledger line has no fault_id.
+--   item_faults.stock_held      how much this record currently keeps off the shelf
+--   item_faults.stock_returned  how much was added back when it was closed (so Reopen can offer to take it off again)
+--   transactions.fault_id       the record a 'missing' / 'unaccounted' / 'found' line was made from (no foreign key, on
+--                               purpose: restoring an older backup stays possible)
+DO $$ BEGIN
+  ALTER TABLE item_faults ADD COLUMN IF NOT EXISTS stock_held NUMERIC(22,10) NOT NULL DEFAULT 0;
+  ALTER TABLE item_faults ADD COLUMN IF NOT EXISTS stock_returned NUMERIC(22,10) NOT NULL DEFAULT 0;
+  ALTER TABLE transactions ADD COLUMN IF NOT EXISTS fault_id UUID;
+  CREATE INDEX IF NOT EXISTS idx_transactions_fault ON transactions (fault_id) WHERE fault_id IS NOT NULL;
+EXCEPTION WHEN others THEN
+  RAISE WARNING 'register stock movements could not be set up: %', SQLERRM;
+END $$;
+
 -- Categories as real, editable records (rename / merge / remove-when-empty).
 -- items.category stays plain text so every existing query, export and SKU rule keeps working;
 -- this table only adds a stable list (including categories with no items yet). It starts empty
@@ -624,6 +670,35 @@ ALTER TABLE transactions ADD COLUMN IF NOT EXISTS source_txn_id UUID;
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS from_condition VARCHAR(12);
 CREATE INDEX IF NOT EXISTS idx_transactions_source_txn ON transactions (source_txn_id) WHERE source_txn_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_transactions_reissued ON transactions (item_id) WHERE source = 'reissued';
+-- "Out for repair" is asked for on every Recovered Parts view and by the menu badge; without this it reads the whole ledger.
+CREATE INDEX IF NOT EXISTS idx_transactions_repair ON transactions (item_id) WHERE type = 'issue' AND source = 'repair';
+
+-- Admin "effective date & time" for stock movements. Staff always record "now"; an administrator may record a movement as
+-- of an earlier moment (e.g. stock issued last night, entered this morning). Every report, history and balance already
+-- reads transactions.created_at, so the chosen moment IS created_at; the real moment of entry is kept in recorded_at
+-- (NULL = never re-dated, created_at is the real entry time). Additive and nullable: existing rows are untouched.
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS recorded_at TIMESTAMPTZ;
+-- The server sets app.effective_at (transaction-local, admins only) and this trigger stamps every ledger line written in
+-- that transaction, so no INSERT site (single, bulk, kit, return) can forget it. With the setting absent it does nothing.
+CREATE OR REPLACE FUNCTION transactions_effective_time() RETURNS trigger AS $fn$
+DECLARE v TEXT;
+BEGIN
+  v := current_setting('app.effective_at', true);
+  IF v IS NOT NULL AND v <> '' THEN
+    NEW.recorded_at := NOW();
+    NEW.created_at := v::timestamptz;
+  END IF;
+  RETURN NEW;
+END;
+$fn$ LANGUAGE plpgsql;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'transactions_effective_time_ins' AND tgrelid = 'transactions'::regclass) THEN
+    CREATE TRIGGER transactions_effective_time_ins BEFORE INSERT ON transactions
+      FOR EACH ROW EXECUTE PROCEDURE transactions_effective_time();
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_transactions_recorded_at ON transactions (recorded_at) WHERE recorded_at IS NOT NULL;
 `
 
 /** Apply the schema using a pg client or pool. */
