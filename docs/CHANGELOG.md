@@ -14,6 +14,8 @@ One note per change. Use the list below as a table of contents; each note says w
 - [Audit fixes and dead-code cleanup](changelog/CHANGELOG-cleanup-audit-fixes.md)
 - [Clean-up, UI tidy and slimmer build](changelog/CHANGELOG-cleanup-tidy-slim.md)
 - [Fix: editing a consumable's total quantity saved a different number](changelog/CHANGELOG-consumable-total-edit.md)
+- [Fix: the phone keyboard no longer covers screens pinned to the bottom](changelog/CHANGELOG-mobile-keyboard.md)
+- [Daily Issues: every Export button sits beside its table and says what it exports](changelog/CHANGELOG-daily-issues-export-buttons.md)
 - [Daily Issues: "Totals by item" shows what went out and what came back](changelog/CHANGELOG-daily-issues-totals.md)
 - [Dashboard: low-stock "View all" fix + server-side paging](changelog/CHANGELOG-dashboard-paging.md)
 - [Update: date boxes always show the month (app wide)](changelog/CHANGELOG-date-input.md)
