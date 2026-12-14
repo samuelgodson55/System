@@ -4,6 +4,8 @@ import Modal from '../Modal'
 import { useInventory } from '../../context/InventoryContext'
 import { piecesOut, plural } from '../../utils/returns'
 import { enterFlow } from '../../hooks/useEnterFlow'
+import BackdateField from '../BackdateField'
+import { occurredFields, momentError } from '../../utils/occurredAt'
 
 /**
  * Confirm returning everything one person has out. Every line is booked back in full in a
@@ -13,6 +15,7 @@ import { enterFlow } from '../../hooks/useEnterFlow'
 export default function ReturnAllModal({ group, onClose, onDone }) {
   const { returnBatch } = useInventory()
   const [notes, setNotes] = useState('')
+  const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -22,6 +25,7 @@ export default function ReturnAllModal({ group, onClose, onDone }) {
   const submit = async (e) => {
     e.preventDefault()
     setErr('')
+    if (momentError(when)) return setErr(momentError(when))
     setBusy(true)
     try {
       const res = await returnBatch({
@@ -29,6 +33,7 @@ export default function ReturnAllModal({ group, onClose, onDone }) {
         department: group.sublabel || '',
         itemIds: lines.map((l) => l.itemId),
         notes,
+        ...occurredFields(when),
       })
       onDone(res, group)
     } catch (e2) {
@@ -80,6 +85,8 @@ export default function ReturnAllModal({ group, onClose, onDone }) {
             For a kit this returns every set and piece still out. Need to flag a missing piece or a
             partial return? Cancel and use that item's own <em>Return</em> button.
           </p>
+
+          <BackdateField value={when} onChange={setWhen} />
 
           <div>
             <label className="mb-1 block text-sm font-medium">Notes</label>

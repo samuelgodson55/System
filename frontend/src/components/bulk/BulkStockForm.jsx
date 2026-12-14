@@ -23,6 +23,8 @@ import { useFormErrors } from '../../hooks/useFormErrors'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { useUndoToast } from '../../hooks/useUndoToast'
 import EventPeriodField from '../EventPeriodField'
+import BackdateField from '../BackdateField'
+import { occurredFields, momentError, describeMoment } from '../../utils/occurredAt'
 import { toast } from '../../utils/toast'
 import { makeMatcher } from '../../utils/search'
 
@@ -59,6 +61,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
 
   const [head, setHead] = useState({ ...EMPTY_HEAD, source: !isIssue && initialSource === 'department' ? 'department' : EMPTY_HEAD.source })
   const [lines, setLines] = useState([]) // { key, itemId, unitId, qty }
+  const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const [search, setSearch] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
   const [lineErrors, setLineErrors] = useState({}) // line key -> server message
@@ -221,6 +224,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
     setLineErrors({})
     clear()
     if (!lines.length) return setFormError('Add at least one item')
+    if (momentError(when)) return setFormError(momentError(when))
     setShowAll(true)
     const hp = headProblems()
     if (incomplete) {
@@ -242,6 +246,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
       requestId: requestId.current,
       lines: lines.map((l) => ({ itemId: l.itemId, unitId: l.unitId || undefined, unitQuantity: Number(l.qty) })),
       notes: head.notes,
+      ...occurredFields(when),
       ...(isIssue
         ? {
             recipient: head.recipient,
@@ -551,6 +556,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
             )}
           </>
         )}
+        <BackdateField value={when} onChange={setWhen} />
         <div>
           <label className="mb-1 block text-sm font-medium">Notes <span className="font-normal text-slate-400">(applied to every line)</span></label>
           <textarea
@@ -638,8 +644,8 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
                       )}
                       {isIssue && <IssueHoldBadge item={item} />}
                       {faults > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800" title="This item has open faults – check the Faulty Items page">
-                          <AlertTriangle className="h-3 w-3" /> {faults} open {faults === 1 ? 'fault' : 'faults'}
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800" title="This item has open faults or missing pieces – check the Faults & Missing page">
+                          <AlertTriangle className="h-3 w-3" /> {faults} open {faults === 1 ? 'issue' : 'issues'}
                         </span>
                       )}
                     </div>
@@ -737,6 +743,11 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
             )}{' '}
             Everything is saved together – if any line fails, nothing is saved.
           </p>
+          {when && !momentError(when) && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Will be recorded as <strong>{describeMoment(when)}</strong>, not as of right now.
+            </p>
+          )}
           <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 text-sm">
             {rows.map(({ line, item, qty, base }) => (
               <li key={line.key} className="flex items-center justify-between gap-3 px-4 py-2">

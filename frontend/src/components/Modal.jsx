@@ -104,7 +104,7 @@ export default function Modal({ open, onClose, title, children, size = 'md', dir
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4" onKeyDown={onKeyDown}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4" style={{ bottom: 'var(--kb, 0px)' }} onKeyDown={onKeyDown}>
       <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-[1px]" onClick={requestClose} aria-hidden="true" />
       <div
         ref={panelRef}
@@ -112,6 +112,7 @@ export default function Modal({ open, onClose, title, children, size = 'md', dir
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        style={{ maxHeight: 'min(92dvh, 100%)' }} /* never taller than what the keyboard leaves visible */
         className={`relative w-full ${sizes[size]} max-h-[92vh] max-h-[92dvh] overflow-y-auto overscroll-contain rounded-t-2xl bg-white shadow-2xl ring-1 ring-slate-900/5 outline-none sm:rounded-2xl`}
       >
         <div className="sticky top-0 z-10 flex items-center justify-between rounded-t-2xl border-b border-slate-100 bg-white px-5 py-3.5">

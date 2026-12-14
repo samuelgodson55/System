@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { api } from '../../utils/api'
 import Modal from '../Modal'
 import Field from '../Field'
+import DateInput from '../DateInput'
+import { localToday } from '../../utils/eventPeriod'
 
 /** Admin: fill in who an earlier receipt came from. Changes descriptive text only – never quantities or stock. */
 export default function EditReceiptModal({ batch, itemName, departments, onClose, onSaved }) {
@@ -45,7 +47,7 @@ export default function EditReceiptModal({ batch, itemName, departments, onClose
         <Field label="Work order / reference" optional><input className="input" value={f.reference} maxLength={120} onChange={set('reference')} /></Field>
         <Field label="Handed in by" optional><input className="input" value={f.handedBy} maxLength={200} onChange={set('handedBy')} /></Field>
         <Field label="Date received" optional hint="Correct it if the parts were really handed in on another day; the waiting time follows it">
-          <input type="date" className="input" max={new Date().toISOString().slice(0, 10)} value={f.receivedAt} onChange={set('receivedAt')} />
+          <DateInput className="input" max={localToday()} value={f.receivedAt} onChange={set('receivedAt')} />
         </Field>
         <div className="flex justify-end gap-3">
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>

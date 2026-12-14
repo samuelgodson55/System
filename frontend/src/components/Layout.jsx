@@ -65,7 +65,7 @@ const navGroups = [
       { to: '/issue', icon: ArrowUpFromLine, label: 'Issue Stock', stockOperatorOnly: true },
       { to: '/return', icon: RotateCcw, label: 'Return Stock', stockOperatorOnly: true },
       { to: '/stock-count', icon: ClipboardCheck, label: 'Stock Count' },
-      { to: '/faults', icon: AlertTriangle, label: 'Faulty Items', badge: 'faults' },
+      { to: '/faults', icon: AlertTriangle, label: 'Faults & Missing', badge: 'faults' },
       { to: '/recovered-parts', icon: Recycle, label: 'Recovered Parts', needsTracking: true, badge: 'recovered' },
     ],
   },
@@ -279,7 +279,8 @@ export default function Layout() {
                           </span>
                         )}
                         {badge === 'faults' && faultSummary.open > 0 && (
-                          <span className={`ml-auto rounded-full px-2 py-0.5 text-xs font-semibold ${faultSummary.unusable > 0 ? 'bg-red-500 text-white' : 'bg-amber-400 text-slate-900'}`}>
+                          <span title={[faultSummary.faults && `${faultSummary.faults} faulty`, faultSummary.missing && `${faultSummary.missing} missing`, faultSummary.unaccounted && `${faultSummary.unaccounted} unaccounted`].filter(Boolean).join(' · ')}
+                            className={`ml-auto rounded-full px-2 py-0.5 text-xs font-semibold ${faultSummary.unusable > 0 || faultSummary.missing > 0 ? 'bg-red-500 text-white' : 'bg-amber-400 text-slate-900'}`}>
                             {faultSummary.open}
                           </span>
                         )}
@@ -467,7 +468,7 @@ export default function Layout() {
         </main>
         <nav
           aria-label="Quick links"
-          className="flex shrink-0 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
+          className="quick-links flex shrink-0 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
         >
           {bottomTabs.filter((t) => canSeeRoute(t, user?.role)).map(({ to, icon: Icon, label }) => (
             <NavLink

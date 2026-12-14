@@ -41,7 +41,7 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [list, dups] = await Promise.all([api.getPeople(), api.getDuplicatePeople()])
+      const { people: list, duplicates: dups } = await api.getPeopleWithDuplicates()
       setPeople(list)
       setGroups(dups)
     } catch (e) {

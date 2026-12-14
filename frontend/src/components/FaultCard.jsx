@@ -1,13 +1,25 @@
 import { Link } from 'react-router-dom'
-import { Ban, CheckCircle2, Wrench, Pencil, RotateCcw, Trash2, User } from 'lucide-react'
+import { Ban, CheckCircle2, HelpCircle, PackageCheck, PackageX, Wrench, Pencil, RotateCcw, Trash2, User } from 'lucide-react'
 import { formatDateTime } from '../utils/format'
-import { faultTarget, resolutionLabel } from '../utils/faults'
+import { faultTarget, resolutionLabel, isLost, isReturned } from '../utils/faultKinds'
 
-/** One fault, with its actions. `showItem` links to the item (used on the Faults page). */
+const LOST_STYLE = {
+  missing: { tone: 'border-rose-200 bg-rose-50/40', badge: 'bg-rose-100 text-rose-700', Icon: PackageX, label: 'Missing' },
+  unaccounted: { tone: 'border-violet-200 bg-violet-50/40', badge: 'bg-violet-100 text-violet-700', Icon: HelpCircle, label: 'Unaccounted' },
+}
+
+/**
+ * One record of the register, with its actions: a fault, a missing item / kit piece, or an unaccounted one.
+ * `showItem` links to the item (used on the register page).
+ * A missing / unaccounted record is closed with "Return", which also covers writing it off or recording it in error.
+ */
 export default function FaultCard({ fault: f, showItem = false, isAdmin = false, onEdit, onResolve, onReopen, onDelete }) {
   const open = f.status === 'open'
+  const lost = isLost(f.kind)
+  const style = LOST_STYLE[f.kind]
   const bad = f.usability === 'unusable'
-  const tone = !open ? 'border-slate-200 bg-white' : bad ? 'border-red-200 bg-red-50/40' : 'border-amber-200 bg-amber-50/40'
+  const tone = !open ? 'border-slate-200 bg-white' : lost ? style.tone : bad ? 'border-red-200 bg-red-50/40' : 'border-amber-200 bg-amber-50/40'
+  const returned = !open && isReturned(f.resolution)
   return (
     <div className={`rounded-lg border p-3 sm:p-4 ${tone}`}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -19,17 +31,23 @@ export default function FaultCard({ fault: f, showItem = false, isAdmin = false,
               f.componentName && <span className="font-medium">{f.componentName}</span>
             )}
             <span className="font-mono text-xs text-slate-400">{f.sku}</span>
+            {lost && (
+              <span className={`badge ${open ? style.badge : 'bg-slate-100 text-slate-600'}`}><style.Icon className="mr-1 h-3 w-3" /> {style.label}</span>
+            )}
             {open ? (
-              bad ? (
+              !lost && (bad ? (
                 <span className="badge bg-red-100 text-red-700"><Ban className="mr-1 h-3 w-3" /> Out of service</span>
               ) : (
                 <span className="badge bg-amber-100 text-amber-800"><CheckCircle2 className="mr-1 h-3 w-3" /> Usable with fault</span>
-              )
+              ))
             ) : (
-              <span className="badge bg-green-100 text-green-700">Resolved · {resolutionLabel(f.resolution)}</span>
+              <span className="badge bg-green-100 text-green-700">
+                {returned && <PackageCheck className="mr-1 h-3 w-3" />}
+                {lost ? '' : 'Resolved · '}{resolutionLabel(f.resolution, f.kind)}
+              </span>
             )}
             <span className="text-xs text-slate-500">
-              {f.quantityAffected} {f.unit} affected
+              {f.quantityAffected} {f.unit} {lost ? (open ? 'still out' : returned ? 'returned' : 'affected') : 'affected'}
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-800">{f.description}</p>
@@ -39,12 +57,18 @@ export default function FaultCard({ fault: f, showItem = false, isAdmin = false,
             </p>
           )}
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 text-xs text-slate-400">
-            <span>Reported {formatDateTime(f.reportedAt)} by {f.reportedBy || 'unknown'}</span>
-            {f.foundWith && <span className="flex items-center gap-1"><User className="h-3 w-3" /> {f.foundWith}</span>}
+            <span>{lost ? 'Noted' : 'Reported'} {formatDateTime(f.reportedAt)} by {f.reportedBy || 'unknown'}</span>
+            {f.foundWith && <span className="flex items-center gap-1"><User className="h-3 w-3" /> {lost ? 'Last seen: ' : ''}{f.foundWith}</span>}
           </p>
+          {(f.stockHeld > 0 || f.stockReturned > 0) && (
+            <p className="mt-0.5 text-xs font-medium text-slate-500">
+              Stock: {[f.stockHeld > 0 && `${f.stockHeld} ${f.unit} taken off`, f.stockReturned > 0 && `${f.stockReturned} ${f.unit} added back`].filter(Boolean).join(' · ')}
+            </p>
+          )}
           {!open && (
             <p className="mt-0.5 text-xs text-slate-400">
-              Resolved {formatDateTime(f.resolvedAt)} by {f.resolvedBy || 'unknown'}
+              {returned ? 'Returned' : 'Closed'} {formatDateTime(f.resolvedAt)} by {f.resolvedBy || 'unknown'}
+              {f.returnedBy ? ` · brought back by ${f.returnedBy}` : ''}
               {f.resolutionNotes ? ` · ${f.resolutionNotes}` : ''}
             </p>
           )}
@@ -53,7 +77,9 @@ export default function FaultCard({ fault: f, showItem = false, isAdmin = false,
           {open ? (
             <>
               <button className="btn-secondary flex-1 px-3 py-1.5 text-xs sm:flex-none" onClick={() => onEdit?.(f)}><Pencil className="h-3.5 w-3.5" /> Edit</button>
-              <button className="btn-primary flex-1 px-3 py-1.5 text-xs sm:flex-none" onClick={() => onResolve?.(f)}><CheckCircle2 className="h-3.5 w-3.5" /> Resolve</button>
+              <button className="btn-primary flex-1 px-3 py-1.5 text-xs sm:flex-none" onClick={() => onResolve?.(f)}>
+                {lost ? <><PackageCheck className="h-3.5 w-3.5" /> Return</> : <><CheckCircle2 className="h-3.5 w-3.5" /> Resolve</>}
+              </button>
             </>
           ) : (
             <button className="btn-secondary flex-1 px-3 py-1.5 text-xs sm:flex-none" onClick={() => onReopen?.(f)}><RotateCcw className="h-3.5 w-3.5" /> Reopen</button>

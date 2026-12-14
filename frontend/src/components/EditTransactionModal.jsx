@@ -2,12 +2,18 @@ import { useEffect, useState } from 'react'
 import { api } from '../utils/api'
 import Modal, { useModalDirty } from './Modal'
 import Field from './Field'
+import DateInput from './DateInput'
+import { formatDateTime } from '../utils/format'
+import { isMovable, placeOf } from '../utils/ledgerPlace'
+import { dateToMoment, localDateStr, momentError, momentToDate } from '../utils/occurredAt'
 
 /**
- * Admin: edit descriptive fields on a ledger line.
- * Quantity, type, item and stock are never changed – only labels / notes / who / where.
+ * Admin: edit descriptive fields on a ledger line, and WHEN it happened.
+ * Quantity, type, item and stock are never changed – only labels / notes / who / where / the date & time.
+ * Changing the date & time moves the line in every report and history (a kit's lines move together); the time it was really
+ * entered is kept, and the change is written to the audit log.
  */
-export default function EditTransactionModal({ txn, item, events = [], departments = [], onClose, onSaved }) {
+export default function EditTransactionModal({ txn, item, events = [], departments = [], onClose, onSaved, onMove }) {
   const [f, setF] = useState({
     recipient: '',
     department: '',
@@ -19,6 +25,9 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
     counterparty: '',
     eventId: '',
   })
+  const [when, setWhen] = useState({ date: '', time: '' }) // the line's date & time, in the admin's own clock
+  const [whenStart, setWhenStart] = useState('')
+  const [restore, setRestore] = useState(false) // put back the time it was really entered
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [dirty, setDirty] = useState(false)
@@ -36,6 +45,10 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
       counterparty: txn.counterparty || '',
       eventId: txn.eventId || '',
     })
+    const m = dateToMoment(txn.createdAt) || { date: '', time: '' }
+    setWhen(m)
+    setWhenStart(`${m.date} ${m.time}`)
+    setRestore(false)
     setError('')
     setDirty(false)
   }, [txn])
@@ -49,13 +62,25 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
     setDirty(true)
   }
 
-  const isDisposal = ['disposed', 'exchanged', 'repair'].includes(txn.source) // no recipient
-  const isRegisterLine = isDisposal || ['department', 'repaired', 'reissued'].includes(txn.source) // recovered-parts register lines keep their source
+  const isDisposal = ['disposed', 'exchanged', 'repair', 'faulty', 'missing', 'unaccounted'].includes(txn.source) // no recipient
+  const isRegisterLine = isDisposal || ['department', 'repaired', 'reissued', 'restocked'].includes(txn.source) // register lines keep their source
   const isIssueOrReturn = (txn.type === 'issue' || txn.type === 'return') && !isDisposal
   const isReceive = txn.type === 'receive'
+  const placeMovable = isMovable(txn) // site / event is changed with the Move dialog, not typed here
+  const place = placeOf(txn, events)
+
+  const whenChanged = !restore && `${when.date} ${when.time}` !== whenStart
+  const whenError = whenChanged ? momentError(when) : ''
+  const original = txn.recordedAt ? dateToMoment(txn.recordedAt) : null
+  const setWhenField = (patch) => {
+    setWhen((w) => ({ ...w, ...patch }))
+    setRestore(false)
+    setDirty(true)
+  }
 
   const save = async (e) => {
     e.preventDefault()
+    if (whenError) return setError(whenError)
     if (isIssueOrReturn && !f.recipient.trim()) {
       return setError('Issue and return entries need a recipient')
     }
@@ -67,11 +92,13 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
         department: f.department.trim() || null,
         vendor: f.vendor.trim() || null,
         notes: f.notes.trim() || null,
-        ...(isRegisterLine ? {} : { source: f.source.trim() || null }),
+        ...(isRegisterLine || placeMovable ? {} : { source: f.source.trim() || null }),
         equipment: f.equipment.trim() || null,
         reference: f.reference.trim() || null,
         counterparty: f.counterparty.trim() || null,
-        eventId: f.eventId || null,
+        ...(placeMovable ? {} : { eventId: f.eventId || null }),
+        ...(restore ? { restoreOriginalTime: true } : {}),
+        ...(whenChanged && momentToDate(when) ? { occurredAt: momentToDate(when).toISOString() } : {}),
       }
       await api.updateTransaction(txn.id, body)
       setDirty(false)
@@ -94,11 +121,46 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
           {item?.name || 'Item'}: only the details below change. The quantity ({qtyLabel}) and stock stay exactly as they are.
           To correct a wrong quantity or the wrong item, delete this entry (stock is put back) and record a new one.
         </p>
+        {txn.faultId && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Made from Faults &amp; Missing: only the notes can be changed here. Use Return or Reopen on that page for anything else.
+          </p>
+        )}
         {error && (
           <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
             {error}
           </p>
         )}
+
+        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <p className="mb-2 text-sm font-medium">Date &amp; time it happened</p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Date" error={whenError && !when.date ? whenError : ''}>
+              {({ id }) => <DateInput id={id} value={when.date} max={localDateStr()} onChange={(e) => setWhenField({ date: e.target.value })} />}
+            </Field>
+            <Field label="Time" error={whenError && when.date ? whenError : ''}>
+              {({ id }) => <input id={id} type="time" className="input" value={when.time} onChange={(e) => setWhenField({ time: e.target.value })} />}
+            </Field>
+          </div>
+          {txn.recordedAt && (
+            <p className="mt-2 text-xs text-slate-600">
+              Really entered on <strong>{formatDateTime(txn.recordedAt)}</strong>.{' '}
+              {restore ? (
+                <span className="font-medium text-amber-800">It will go back to that time when you save.</span>
+              ) : (
+                original && (
+                  <button type="button" className="font-semibold text-primary-700 underline hover:no-underline" onClick={() => { setWhen(original); setRestore(true); setDirty(true) }}>
+                    Restore that time
+                  </button>
+                )
+              )}
+            </p>
+          )}
+          {(txn.componentId || txn.parentTxnId || item?.itemType === 'kit') && (
+            <p className="mt-1 text-xs text-slate-500">A kit's lines move together, so the whole set shows the new time.</p>
+          )}
+          {whenChanged && !whenError && <p className="mt-1 text-xs text-amber-800">Reports and history will show the new date &amp; time. Stock is not affected.</p>}
+        </div>
 
         {!isDisposal && (isIssueOrReturn || f.recipient) && (
           <Field label="Recipient" required={isIssueOrReturn}>
@@ -121,13 +183,30 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
           </Field>
         )}
 
-        {!isRegisterLine && (
+        {placeMovable && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium">Issued for</p>
+              <p className="truncate text-sm text-slate-600">
+                {place.kind === 'event' ? `Event – ${place.label}` : 'The site (not tied to an event)'}
+                {place.period && ` · ${place.period}`}
+              </p>
+            </div>
+            {onMove && (
+              <button type="button" className="btn-secondary shrink-0 text-sm" onClick={() => onMove(txn)}>
+                Change…
+              </button>
+            )}
+          </div>
+        )}
+
+        {!isRegisterLine && !placeMovable && (
           <Field label="Source code" optional hint="e.g. purchase, transfer">
             <input className="input" value={f.source} maxLength={30} onChange={set('source')} />
           </Field>
         )}
 
-        {events.length > 0 && (
+        {events.length > 0 && !placeMovable && (
           <Field label="Event" optional>
             <select className="input" value={f.eventId} onChange={set('eventId')}>
               <option value="">— none —</option>

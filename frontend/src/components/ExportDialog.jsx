@@ -39,9 +39,11 @@ const remember = (id) => {
  *   withRange                     show the date-range controls (rangeLabel names the date being filtered)
  *   formats                       limit the choices, e.g. ['xlsx', 'csv']; default is all three
  *   hints                         optional per-type description that replaces the generic one, e.g. { csv: 'One row per person' }
+ *   scope                         optional list of short lines saying exactly what the file will contain
+ *                                 (e.g. ['37 issue entries', 'Search: \"tape\"']), shown above the file types
  */
 export default function ExportDialog({
-  open, title = 'Export', withRange = false, rangeLabel = 'Date range', formats, hints, onClose, onConfirm,
+  open, title = 'Export', withRange = false, rangeLabel = 'Date range', formats, hints, scope, onClose, onConfirm,
 }) {
   const choices = EXPORT_FORMATS.filter((f) => !formats || formats.includes(f.id))
   const [fmt, setFmt] = useState(choices[0]?.id)
@@ -94,6 +96,7 @@ export default function ExportDialog({
   }
 
   const chosen = choices.find((c) => c.id === fmt)
+  const scopeLines = (Array.isArray(scope) ? scope : [scope]).filter((l) => typeof l === 'string' && l.trim())
 
   return (
     <Modal open={open} onClose={onClose} title={title} size="sm" busy={busy}>
@@ -107,6 +110,17 @@ export default function ExportDialog({
           }
         }}
       >
+        {scopeLines.length > 0 && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5" data-testid="export-scope">
+            <p className="text-xs font-medium uppercase text-slate-400">This file will contain</p>
+            <ul className="mt-1 space-y-0.5 text-sm text-slate-700">
+              {scopeLines.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <fieldset>
           <legend className="mb-2 text-sm font-medium text-slate-700">File type</legend>
           <div className="grid gap-2" role="radiogroup" aria-label="File type">

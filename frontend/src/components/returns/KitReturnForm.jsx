@@ -5,6 +5,8 @@ import { useAuth } from '../../context/AuthContext'
 import SearchBar from '../SearchBar'
 import { enterFlow } from '../../hooks/useEnterFlow'
 import { makeMatcher } from '../../utils/search'
+import BackdateField from '../BackdateField'
+import { occurredFields, momentError } from '../../utils/occurredAt'
 
 /**
  * Return form for a kit: how many complete sets come back, plus a checklist of every
@@ -20,6 +22,7 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
   const [sets, setSets] = useState(String(balance.outstanding))
   const [qty, setQty] = useState({})
   const [notes, setNotes] = useState('')
+  const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const [filter, setFilter] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -91,6 +94,7 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
       if (v > 0) lines.push({ componentId: c.componentId, quantity: v })
     }
     if (!n && !lines.length) return setErr('Nothing is being returned')
+    if (momentError(when)) return setErr(momentError(when))
     setBusy(true)
     try {
       const res = await returnKit({
@@ -100,6 +104,7 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
         recipient: balance.recipient,
         department: balance.department || '',
         notes,
+        ...occurredFields(when),
         performedBy: user?.name || 'Unknown',
       })
       onDone({
@@ -272,6 +277,8 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
             .join(', ')}.
         </p>
       )}
+
+      <BackdateField value={when} onChange={setWhen} />
 
       <div>
         <label className="mb-1 block text-sm font-medium">Notes</label>

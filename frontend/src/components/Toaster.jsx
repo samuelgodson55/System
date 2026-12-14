@@ -114,7 +114,7 @@ export default function Toaster() {
 
   if (!notes.length) return null
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-[90] flex flex-col items-center gap-2 p-4 sm:items-end lg:bottom-0">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(3.25rem+env(safe-area-inset-bottom))] z-[90] flex flex-col items-center gap-2 p-4 sm:items-end lg:bottom-0" style={{ marginBottom: 'var(--kb, 0px)' }}>
       {notes.map((n) => (
         <Note key={n.id} note={n} onClose={() => dismiss(n.id)} />
       ))}

@@ -111,7 +111,7 @@ export function TourProvider({ children }) {
     <TourContext.Provider value={value}>
       {children}
       {open && step && (
-        <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4" onKeyDown={onKeyDown}>
+        <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4" style={{ bottom: 'var(--kb, 0px)' }} onKeyDown={onKeyDown}>
           <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-[1px]" onClick={finish} aria-hidden="true" />
           <div
             ref={panelRef}

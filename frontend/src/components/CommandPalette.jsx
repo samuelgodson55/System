@@ -48,7 +48,7 @@ const SCREEN_KEYWORDS = {
   '/planner': 'event planner predict forecast manpower consumables email attendance',
   '/activation': 'activation sheet event run sheet power security call time facility checklist',
   '/activity': 'log history transactions audit',
-  '/faults': 'faulty broken damaged repair issues',
+  '/faults': 'faulty broken damaged repair issues missing lost unaccounted not returned found replaced',
   '/stock-count': 'stocktake stock take physical count month end variance reconcile audit',
   '/exports': 'reports export pdf csv excel download',
   '/backups': 'backup restore',

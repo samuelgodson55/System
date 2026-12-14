@@ -88,7 +88,7 @@ function ConfirmDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" onKeyDown={onKeyDown}>
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" style={{ bottom: 'var(--kb, 0px)' }} onKeyDown={onKeyDown}>
       <div className="absolute inset-0 bg-black/40" onClick={() => onAnswer(false)} />
       <div
         role="alertdialog"

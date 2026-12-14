@@ -1,7 +1,9 @@
 import { ArrowDownToLine, ArrowUpFromLine } from 'lucide-react'
 import StatusBadge from './StatusBadge'
 import { formatDateTime } from '../utils/format'
+import BackdatedBadge from './BackdatedBadge'
 import { txnItemLabel } from '../utils/kits'
+import { ledgerWord } from '../utils/faultKinds'
 
 /**
  * One ledger line (receive / issue / return) as shown in "Recent Activity".
@@ -26,9 +28,10 @@ export default function ActivityRow({ txn, item, unit }) {
         <p className="text-xs text-slate-400">
           {txn.unitQuantity} {item?.itemType === 'kit' ? (txn.componentId ? 'pcs' : 'sets') : unit?.abbreviation} ·{' '}
           {formatDateTime(txn.createdAt)}
+          <BackdatedBadge txn={txn} />
         </p>
       </div>
-      <StatusBadge status={txn.type}>{txn.type}</StatusBadge>
+      <StatusBadge status={txn.type}>{ledgerWord(txn)}</StatusBadge>
     </div>
   )
 }

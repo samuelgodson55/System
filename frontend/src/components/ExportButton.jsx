@@ -10,9 +10,11 @@ import ExportDialog from './ExportDialog'
  *                                Return an error string (or a promise of one) to keep the dialog open and show it.
  *   small                        the compact size used in card headers
  *   hints                        optional per-type descriptions shown in the dialog, e.g. { csv: 'One row per person' }
+ *   scope                        optional lines shown in the dialog saying exactly what the file will contain
+ *   label                        the button text; name what it exports ("Export issues") when a page has more than one
  */
 export default function ExportButton({
-  onExport, title = 'Export', withRange = false, rangeLabel, formats, hints, disabled = false, small = false,
+  onExport, title = 'Export', withRange = false, rangeLabel, formats, hints, scope, disabled = false, small = false,
   label = 'Export', busy = false, className = '',
 }) {
   const [open, setOpen] = useState(false)
@@ -24,7 +26,7 @@ export default function ExportButton({
         className={`btn-secondary ${small ? 'btn-sm' : ''} ${className}`.trim()}
         disabled={disabled || busy}
         onClick={() => setOpen(true)}
-        title="Export as Excel, CSV or PDF"
+        title={disabled ? undefined : `${title} – as Excel, CSV or PDF`}
       >
         {busy ? <Loader2 className={`${icon} animate-spin`} /> : <Download className={icon} />} {label}
       </button>
@@ -35,6 +37,7 @@ export default function ExportButton({
         rangeLabel={rangeLabel}
         formats={formats}
         hints={hints}
+        scope={scope}
         onClose={() => setOpen(false)}
         onConfirm={onExport}
       />

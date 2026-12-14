@@ -5,8 +5,8 @@ import { newRequestId } from '../../utils/bulk'
 import { NO_DEPARTMENT_LABEL } from '../../utils/replacedParts'
 import { fmtQty } from '../../utils/units'
 import Modal from '../Modal'
-
-const today = () => new Date().toISOString().slice(0, 10)
+import DateInput from '../DateInput'
+import { localToday } from '../../utils/eventPeriod'
 
 /**
  * Admin: fill in the records of every part that has no department yet, in one go.
@@ -126,7 +126,7 @@ export default function CompleteRecordsModal({ open, departments, onClose, onSav
                       <input className="input" placeholder="Work order / reference" aria-label="Reference" value={v.reference} maxLength={120} onChange={(e) => set(r.key, { reference: e.target.value })} />
                       <input className="input" placeholder="Handed in by" aria-label="Handed in by" value={v.handedBy} maxLength={200} onChange={(e) => set(r.key, { handedBy: e.target.value })} />
                       <label className="flex items-center gap-2 text-xs text-slate-500">Received
-                        <input type="date" className="input" max={today()} value={v.date} onChange={(e) => set(r.key, { date: e.target.value })} />
+                        <DateInput className="input" max={localToday()} value={v.date} aria-label={`Date received for ${r.name}`} onChange={(e) => set(r.key, { date: e.target.value })} />
                       </label>
                       {r.kind === 'opening' && (
                         <label className="flex items-center gap-2 text-xs text-slate-500">Quantity

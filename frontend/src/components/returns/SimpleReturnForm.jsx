@@ -9,6 +9,8 @@ import { formatDate } from '../../utils/format'
 import { enterFlow } from '../../hooks/useEnterFlow'
 import Field from '../Field'
 import Select from '../Select'
+import BackdateField from '../BackdateField'
+import { occurredFields, momentError } from '../../utils/occurredAt'
 import { useModalDirty } from '../Modal'
 import { useFormErrors } from '../../hooks/useFormErrors'
 import { useUndoToast } from '../../hooks/useUndoToast'
@@ -31,6 +33,7 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone, onUn
   const [qty, setQty] = useState(isConsumable ? '' : String(balance.outstanding))
   const [reason, setReason] = useState(isConsumable ? CONSUMABLE_REASONS[0] : '')
   const [notes, setNotes] = useState('')
+  const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const [err, setErr] = useState('') // a refusal from the server
   const [busy, setBusy] = useState(false)
   const { errors, formRef, fail, clear } = useFormErrors()
@@ -66,6 +69,7 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone, onUn
   const submit = async (e) => {
     e.preventDefault()
     setErr('')
+    if (momentError(when)) return setErr(momentError(when))
     const n = Number(qty)
     const baseQty = convertToBase(n, unitId, item)
     if (qty === '') return fail({ qty: 'Enter how many are coming back' })
@@ -85,6 +89,7 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone, onUn
         recipient: balance.recipient,
         department: balance.department || '',
         notes: joinNotes(isConsumable ? `Reason: ${reason}` : '', notes),
+        ...occurredFields(when),
         performedBy: user?.name || 'Unknown',
       })
       const label = lineLabel(n, unitAbbr || unitName, item.name)
@@ -172,6 +177,8 @@ export default function SimpleReturnForm({ item, balance, onCancel, onDone, onUn
           </Select>
         </Field>
       )}
+
+      <BackdateField value={when} onChange={setWhen} />
 
       <div>
         <label className="mb-1 block text-sm font-medium">Notes</label>

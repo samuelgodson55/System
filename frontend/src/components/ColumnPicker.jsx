@@ -5,7 +5,7 @@ import { Columns3, RotateCcw } from 'lucide-react'
  * Dropdown of checkboxes for choosing which table columns are shown.
  * columns: [{ key, label, locked? }]  — locked columns are always on.
  */
-export default function ColumnPicker({ columns, visible, onChange, onReset, onSelectAll, label = 'Columns', small = false }) {
+export default function ColumnPicker({ columns, visible, onChange, onReset, onSelectAll, label = 'Columns', small = false, note = '' }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
 
@@ -57,6 +57,7 @@ export default function ColumnPicker({ columns, visible, onChange, onReset, onSe
               </li>
             ))}
           </ul>
+          {note && <p className="px-2 pt-1 text-xs text-slate-500">{note}</p>}
           <div className="mt-1 flex items-center justify-between gap-2 border-t border-slate-100 px-2 pt-2">
             <button type="button" onClick={onReset} className="flex items-center gap-1.5 text-xs text-primary-600 hover:underline">
               <RotateCcw className="h-3 w-3" /> Reset to default

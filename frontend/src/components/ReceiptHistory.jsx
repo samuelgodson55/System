@@ -141,7 +141,9 @@ export default function ReceiptHistory({ itemId = null, refreshKey = 0, onReceiv
             const unit = getUnit(txn.unitId)
             const isKit = item?.itemType === 'kit'
             const unitLabel = isKit ? (txn.componentId ? 'pcs' : 'sets') : unit?.abbreviation
-            const from = txn.source === 'repaired'
+            const from = txn.source === 'restocked'
+              ? 'Back in stock'
+              : txn.source === 'repaired'
               ? 'Back from repair'
               : txn.source === 'head_office'
               ? 'Head Office'
@@ -167,7 +169,7 @@ export default function ReceiptHistory({ itemId = null, refreshKey = 0, onReceiv
                   {partsInfo && <p className="text-xs text-slate-500">{partsInfo}</p>}
                   {txn.notes && <p className="mt-0.5 truncate text-xs italic text-slate-400">“{txn.notes}”</p>}
                 </div>
-                {onReceiveAgain && item && (
+                {onReceiveAgain && item && txn.source !== 'restocked' && (
                   <button
                     type="button"
                     onClick={() => onReceiveAgain(item, txn)}
