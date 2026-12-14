@@ -2,6 +2,10 @@
 
 One note per change. Use the list below as a table of contents; each note says what changed, why, and any deploy step.
 
+- [Faults & Missing stock lines: report and audit wording tidy](changelog/CHANGELOG-register-stock-tidy.md)
+- [Fix: Faults & Missing retries stuck on an old answer](changelog/CHANGELOG-fault-stock-retry-fix.md)
+- [Faults & Missing: optional stock deduction and add-back](changelog/CHANGELOG-register-stock.md)
+- [Admin: record stock as of an earlier date & time](changelog/CHANGELOG-admin-effective-time.md)
 - [Audit & hardening update](changelog/CHANGELOG-audit-hardening.md)
 - [Audit trail for admin / manager operations](changelog/CHANGELOG-audit-trail.md)
 - [Backup upload & restore](changelog/CHANGELOG-backup-upload.md)
@@ -29,6 +33,7 @@ One note per change. Use the list below as a table of contents; each note says w
 - [Event page: paged "Stock Used", its own exports, and "Event dates" fix](changelog/CHANGELOG-event-stock-paging-export.md)
 - [Event "Stock Used" export: quantities per period](changelog/CHANGELOG-event-stock-periods.md)
 - [Events page: search, status filter and paging](changelog/CHANGELOG-events-search-paging.md)
+- [Update: missing & unaccounted stock, merged into the Faults page](changelog/CHANGELOG-missing-unaccounted.md)
 - [Update: one "Export" button + Excel (.xlsx) everywhere](changelog/CHANGELOG-export-dialog.md)
 - [Exports now open with a report overview](changelog/CHANGELOG-export-overview.md)
 - [Update: exports everywhere](changelog/CHANGELOG-exports.md)

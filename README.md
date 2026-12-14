@@ -16,6 +16,7 @@ Lightweight containerized inventory manager with **React** frontend, **Express**
 - **Event Planner (beta)**: predicts consumables and manpower for an event from what past events used per guest (location-aware), drafts the request email, checks the plan against the stock on hand (with a shortage list) and shows which past events it is based on. See [`CHANGELOG-event-planner.md`](docs/changelog/CHANGELOG-event-planner.md)
 - **Activation Sheets**: fill in the sheet the event team sends before an event, get it checked for slips ("6pm-12pm", tear-down before the event ends, tables with no chairs, parking with no attendants ...), print the run sheet and send the details to the Event Planner. No database change. See [`CHANGELOG-activation-sheets.md`](docs/changelog/CHANGELOG-activation-sheets.md)
 - **Dates**: every date box shows the month spelled out (06-Dec-2026) with a calendar button, whatever the device's regional format. See [`CHANGELOG-date-input.md`](docs/changelog/CHANGELOG-date-input.md)
+- **Faults, missing & unaccounted** (one page): report faulty items, items or kit pieces that went **missing**, and stock that is **unaccounted** for; when something is found or replaced, **return** it (in full or in part). Stock changes only when you tick the box for it. See [`CHANGELOG-register-stock.md`](docs/changelog/CHANGELOG-register-stock.md)
 - Search, filters, pagination
 - **Item history page** (click an item name) has **Issue**, **Edit** and **Delete** buttons at the top, so stock can be issued or the item edited (same form as on the Inventory list, including units) without going back
 - **Customisable inventory columns** (show Available, Issued Out and Total Qty side by side, plus reorder level, last updated, etc.); choice is remembered per browser and used by CSV/PDF export
@@ -225,6 +226,18 @@ recipients list are shared.
 - Send `X-Site-Id: <site id>` as an admin to pick the site per request (no header = default site). Staff cannot change theirs.
 - A SKU is unique per site. A deactivated site is read-only. Details: [`CHANGELOG-multi-site.md`](docs/changelog/CHANGELOG-multi-site.md).
 
+## Bulk stock import
+
+**Inventory → Import** (staff and admins) loads many items at once from an Excel or CSV file.
+
+1. Download the **Excel template** (Stock sheet to fill in, drop-downs for Unit and Type, an Instructions sheet and a Lists sheet with your units and categories) or the plain **CSV template**.
+2. Fill it in: one item per row. Only *Name* and *Category* are required for a new item; leave *SKU* blank to have one generated.
+3. Choose the file. A **preview** shows what will happen to every row; nothing is saved until you confirm.
+
+Rules: all-or-nothing (any problem row means nothing is saved, and every problem is listed with its row number); existing items are **never overwritten**. A SKU that already exists is skipped, or, if you choose *Also add the quantity to existing items*, its quantity is received as normal stock (a ledger line, like Receive Stock → Bulk). Rows without a SKU whose name already exists are refused so re-uploading cannot create duplicates. Kits cannot be imported. Up to 1,000 rows / 5 MB per file. Each import is written to the audit log (`item.imported`).
+
+API: `POST /api/stock-import` `{ rows, mode: 'skip' | 'receive', dryRun?, requestId?, fileName? }`. Code: `backend/src/services/stockImport.js`, `backend/src/routes/stockImport.js`, `frontend/src/components/ImportStockModal.jsx`, `frontend/src/utils/stockImport.js`, `frontend/src/utils/xlsxRead.js`.
+
 ## Units per item
 
 Units (Piece, Pack, Carton, Dozen …) are defined once under **Units**. Because they don't all make sense for every item, each item has its own list:
@@ -316,16 +329,22 @@ See [`CHANGELOG-profile-branding.md`](docs/changelog/CHANGELOG-profile-branding.
 - PDF: printable report built from the same data (first 5,000 rows; use CSV for everything).
 - No database changes and no new dependencies: update by replacing the files and running `docker compose up --build -d`. Existing data, backups and the other exports are untouched.
 
-## Faulty items
+## Faults, missing & unaccounted
 
-Sidebar → **Faulty Items**. Report a fault from there or from any item page (Faults panel). Each fault records what is wrong,
-how many are affected, who found it, and whether the item **can still be issued**:
+Sidebar → **Faults & Missing**. One register with tabs for **Faults**, **Missing** and **Unaccounted**. Report from there or from any
+item page (the *Faults, missing & unaccounted* panel); choose the kind first.
 
-- *Usable with fault*: stays issuable. The fault and the "how to use it" note show on the Issue Stock screen.
-- *Out of service*: flagged red everywhere; resolve it when repaired / replaced / written off.
+- **Fault** (broken or damaged): records what is wrong, how many are affected, who found it, and whether the item **can still be issued**.
+  *Usable with fault* stays issuable and the "how to use it" note shows on Issue Stock; *Out of service* is flagged red everywhere.
+  Resolve it when repaired / replaced / written off / no fault.
+- **Missing** (known to be gone) and **Unaccounted** (a gap nobody can explain yet): records the item or kit piece, how many, and who had it last.
+  Both show on Issue Stock so a missing piece is not counted as in the set.
+- **Return it** when it is found or replaced: *Return* → Found / Replaced (back in the store), Written off, or Recorded in error.
+  Part of the quantity can come back; the rest stays open. Closed records can be reopened.
 
-Faults never change stock numbers or the ledger. Export (CSV or PDF, with date range, status and usability filters) from the
-Faulty Items page or **Reports & Exports → Faults**.
+These records never change stock numbers or the ledger (returning an item does not add stock; use a stock count or Edit on the item
+if the quantity was lowered). Export (CSV, Excel or PDF, with date range, type, status and usability filters) from the page or from
+**Reports & Exports → Faults, missing & unaccounted register**.
 
 ## Categories
 
