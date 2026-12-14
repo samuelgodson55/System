@@ -149,19 +149,19 @@ export default function Dashboard() {
       {canSwitchSites && isMultiSite && <SitesOverview />}
 
       {faults.open > 0 && (
-        <Link to="/faults" className="card flex flex-wrap items-center gap-4 border-amber-200 bg-amber-50 p-4 hover:shadow-md">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500">
+        <Link to="/faults" className={`card flex flex-wrap items-center gap-4 p-4 hover:shadow-md ${faults.missing > 0 ? 'border-rose-200 bg-rose-50' : 'border-amber-200 bg-amber-50'}`}>
+          <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${faults.missing > 0 ? 'bg-rose-500' : 'bg-amber-500'}`}>
             <Wrench className="h-5 w-5 text-white" />
           </div>
           <div className="flex-1">
-            <p className="font-semibold text-amber-900">
-              {faults.open} open {faults.open === 1 ? 'fault' : 'faults'} across {faults.itemsAffected} {faults.itemsAffected === 1 ? 'item' : 'items'}
+            <p className={`font-semibold ${faults.missing > 0 ? 'text-rose-900' : 'text-amber-900'}`}>
+              {faults.open} open {faults.open === 1 ? 'record' : 'records'} across {faults.itemsAffected} {faults.itemsAffected === 1 ? 'item' : 'items'}
             </p>
-            <p className="text-sm text-amber-800">
-              {faults.unusable} out of service · {faults.usable} usable with fault
+            <p className={`text-sm ${faults.missing > 0 ? 'text-rose-800' : 'text-amber-800'}`}>
+              {faults.unusable} out of service · {faults.usable} usable with fault · {faults.missing || 0} missing · {faults.unaccounted || 0} unaccounted
             </p>
           </div>
-          <span className="text-sm font-medium text-amber-900 underline">View faulty items</span>
+          <span className={`text-sm font-medium underline ${faults.missing > 0 ? 'text-rose-900' : 'text-amber-900'}`}>View faults &amp; missing items</span>
         </Link>
       )}
 

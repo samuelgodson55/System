@@ -19,6 +19,8 @@ import { enterFlow } from '../hooks/useEnterFlow'
 import Select from '../components/Select'
 import Field from '../components/Field'
 import EventPeriodField from '../components/EventPeriodField'
+import BackdateField from '../components/BackdateField'
+import { occurredFields, momentError, describeMoment } from '../utils/occurredAt'
 import { useFormErrors } from '../hooks/useFormErrors'
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useUndoToast } from '../hooks/useUndoToast'
@@ -58,6 +60,7 @@ function SingleIssue() {
   const [pieceQty, setPieceQty] = useState({})
   const [pieceFilter, setPieceFilter] = useState('')
   const [form, setForm] = useState(emptyForm)
+  const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const [error, setError] = useState('') // a refusal from the server (field problems are shown next to their field)
   const [submitting, setSubmitting] = useState(false)
   // after a save (or "Change") the search box takes focus, so the next item can be typed straight away
@@ -178,6 +181,7 @@ function SingleIssue() {
     source: form.source,
     eventId: form.source === 'event' ? form.eventId : undefined,
     notes: form.notes,
+    ...occurredFields(when),
   }
 
   // ---- live checks (shown beside the field while typing, before anything is sent) --------------------------
@@ -293,6 +297,7 @@ function SingleIssue() {
     setError('')
     if (!selectedItem || submitting) return
     if (liveItem?.issueHeld) return setError('This item is on hold and can’t be issued.')
+    if (momentError(when)) return setError(momentError(when))
     const problems = validate()
     if (Object.keys(problems).length) return fail(problems)
     clear()
@@ -330,6 +335,7 @@ function SingleIssue() {
             message: (
               <>
                 Issued <strong>{label}</strong> to <strong>{payload.recipient}</strong>
+                {payload.occurredAt && <> – recorded as {describeMoment(when)}</>}
               </>
             ),
             ids: sent.item.itemType === 'kit' ? null : saved?.ids,
@@ -779,6 +785,8 @@ function SingleIssue() {
               event={activeEvents.find((e) => e.id === form.eventId)}
             />
           )}
+
+          <BackdateField value={when} onChange={setWhen} />
 
           <div>
             <label className="mb-1 block text-sm font-medium">Notes</label>

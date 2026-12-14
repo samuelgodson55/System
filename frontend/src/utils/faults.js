@@ -6,7 +6,7 @@ import { api } from './api'
  * dashboard and the issue screen all show the same numbers without each fetching on their own.
  * It is purely informational: if the request fails the app simply shows no fault badges.
  */
-const EMPTY = { open: 0, usable: 0, unusable: 0, itemsAffected: 0, byItem: {} }
+const EMPTY = { open: 0, faults: 0, missing: 0, unaccounted: 0, usable: 0, unusable: 0, itemsAffected: 0, byItem: {} }
 let summary = EMPTY
 let inflight = null
 let lastFetch = 0
@@ -53,13 +53,5 @@ export function useFaultSummary() {
   return snap
 }
 
-export const RESOLUTIONS = [
-  ['repaired', 'Repaired'],
-  ['replaced', 'Replaced'],
-  ['written_off', 'Written off / discarded'],
-  ['no_fault', 'No fault found'],
-]
-export const resolutionLabel = (v) => RESOLUTIONS.find(([k]) => k === v)?.[1] || v || ''
-
-/** Name of what is faulty, e.g. "80-in-1 Tool Kit › Ratchet". */
-export const faultTarget = (f) => (f.componentName ? `${f.itemName} › ${f.componentName}` : f.itemName)
+// labels and rules live in faultKinds.js (pure, so they can be tested); re-exported for the existing imports
+export { RESOLUTIONS_LEGACY as RESOLUTIONS, resolutionLabel, faultTarget } from './faultKinds'

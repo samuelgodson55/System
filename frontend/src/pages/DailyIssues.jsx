@@ -1,3 +1,4 @@
+import { keepShown, keepShownObjects, keyMap } from '../utils/tableColumns'
 import { useEffect, useMemo, useState } from 'react'
 import { useUrlParams } from '../hooks/useUrlParams'
 import { Link } from 'react-router-dom'
@@ -6,7 +7,8 @@ import { CalendarDays, ChevronLeft, ChevronRight, ChevronDown, SearchX, Undo2 } 
 import { api } from '../utils/api'
 import { exportRowsToXLSX, exportToPDF, tableWriters } from '../utils/export'
 import ExportButton from '../components/ExportButton'
-import { dailyIssuesOverview } from '../utils/exportSummary'
+import { dailyIssuesOverview, dailyReturnsOverview } from '../utils/exportSummary'
+import { entriesScope, totalsScope } from '../utils/dailyIssuesExport'
 import { buildHighlights, highlightsForUsage } from '../utils/highlight'
 import StatusBadge from '../components/StatusBadge'
 import EmptyState from '../components/EmptyState'
@@ -16,9 +18,29 @@ import { filterBySearch, normaliseQuery, sumIfSameUnit } from '../utils/usageSea
 import { RowsSkeleton } from '../components/Skeleton'
 import { makeMatcher } from '../utils/search'
 import DateInput from '../components/DateInput'
+import ColumnPicker from '../components/ColumnPicker'
+import { useColumnChoice } from '../hooks/useColumnChoice'
 
 const ISSUES_PER_PAGE = 15
 const TOTALS_PER_PAGE = 10
+
+// The issues and the returns tables share one choice: the same columns, so what you hide stays hidden in both.
+const COLUMNS = [
+  { key: 'time', label: 'Time' },
+  { key: 'item', label: 'Item', locked: true },
+  { key: 'qty', label: 'Qty' },
+  { key: 'person', label: 'Recipient / returned by' },
+  { key: 'department', label: 'Department' },
+  { key: 'source', label: 'Event / Source' },
+  { key: 'by', label: 'Recorded by' },
+  { key: 'notes', label: 'Notes' },
+]
+
+// export column -> "Show columns" switch (columns without one are always exported)
+const DAILY_KEYS = keyMap({
+  Time: 'time', Quantity: 'qty', Qty: 'qty', Unit: 'qty', 'Quantity (base units)': 'qty', Recipient: 'person', Department: 'department',
+  Event: 'source', 'Event / Source': 'source', 'Issued By': 'by', 'Recorded By': 'by', 'Issued / Returned By': 'by', 'Returned By': 'person', Notes: 'notes',
+})
 
 const toISODate = (d) => format(d, 'yyyy-MM-dd')
 // "5 pk" — and when issued in a non-base unit, the base-unit equivalent too
@@ -65,6 +87,7 @@ function mergeIssuesAndReturns(issueLines, returnLines) {
 }
 
 export default function DailyIssues() {
+  const cols = useColumnChoice('daily_issues', COLUMNS)
   const today = toISODate(new Date())
   // the day being viewed is in the address (?date=2026-03-14) so a day's issues can be linked to
   const [urlState, setUrl] = useUrlParams({ date: '' })
@@ -231,7 +254,8 @@ export default function DailyIssues() {
 
   const issuesPages = Math.max(1, Math.ceil(filteredTop.length / ISSUES_PER_PAGE))
   const totalsPages = Math.max(1, Math.ceil(visibleTotals.length / TOTALS_PER_PAGE))
-  const pagedIssues = filteredTop.slice((issuesPage - 1) * ISSUES_PER_PAGE, issuesPage * ISSUES_PER_PAGE)
+  const currentIssuesPage = Math.min(issuesPage, issuesPages) // stays valid if the list shrinks
+  const pagedIssues = filteredTop.slice((currentIssuesPage - 1) * ISSUES_PER_PAGE, currentIssuesPage * ISSUES_PER_PAGE)
   const currentTotalsPage = Math.min(totalsPage, totalsPages) // stays valid if the list shrinks
   const pagedTotals = visibleTotals.slice((currentTotalsPage - 1) * TOTALS_PER_PAGE, currentTotalsPage * TOTALS_PER_PAGE)
 
@@ -244,8 +268,10 @@ export default function DailyIssues() {
   const currentReturnsPage = Math.min(returnsPage, returnsPages)
   const pagedReturns = filteredReturnsTop.slice((currentReturnsPage - 1) * ISSUES_PER_PAGE, currentReturnsPage * ISSUES_PER_PAGE)
 
-  // issue lines and return lines together, for the exports (returns are highlighted in green)
-  const exportLines = useMemo(() => mergeIssuesAndReturns(filteredEntries, filteredReturns), [filteredEntries, filteredReturns])
+  // the lines each export writes (a whole-kit line stays directly above its pieces)
+  const issueLines = useMemo(() => mergeIssuesAndReturns(filteredEntries, []), [filteredEntries])
+  const returnLines = useMemo(() => mergeIssuesAndReturns([], filteredReturns), [filteredReturns])
+  const bothLines = useMemo(() => mergeIssuesAndReturns(filteredEntries, filteredReturns), [filteredEntries, filteredReturns])
 
   const recipientCount = useMemo(
     () => new Set(topLevel.map((e) => (e.recipient || '').trim().toLowerCase()).filter(Boolean)).size,
@@ -254,9 +280,54 @@ export default function DailyIssues() {
 
   const timeOf = (e) => format(parseISO(e.createdAt), 'HH:mm')
 
+  // ---- Exports of the two entry tables -------------------------------------------------------------------------
+  // Each table exports only what it lists ("All issues" -> issues, "Returned to store" -> returns), with the page
+  // search applied and every page included. The columns follow the shared "Columns" choice.
+  const dayTitle = format(parseISO(date), 'EEEE, MMM d, yyyy')
+  const kinds = {
+    issue: {
+      lines: issueLines, entries: filteredEntries, all: topLevel,
+      title: 'Daily Issues', file: 'daily-issues', person: 'Recipient', by: 'Issued By', byLabel: 'Issued By',
+      overview: () => dailyIssuesOverview(filteredEntries, []),
+    },
+    return: {
+      lines: returnLines, entries: filteredReturns, all: returnsTop,
+      title: 'Daily Returns', file: 'daily-returns', person: 'Returned By', by: 'Recorded By', byLabel: 'Recorded By',
+      overview: () => dailyReturnsOverview(filteredReturns),
+    },
+    // issues and returns in one file, newest first, returns in green (the combined report)
+    both: {
+      lines: bothLines, entries: [...filteredEntries, ...filteredReturns], all: [...topLevel, ...returnsTop],
+      title: 'Daily Issues', file: 'daily-issues', person: 'Recipient', by: 'Issued By', byLabel: 'Issued By',
+      overview: () => dailyIssuesOverview(filteredEntries, filteredReturns),
+    },
+  }
+  const hiddenLabels = COLUMNS.filter((c) => !c.locked && !cols.show(c.key)).map((c) => c.label)
+  const scopeFor = (kind) => {
+    const k = kinds[kind]
+    if (kind === 'both') {
+      const iTop = filteredEntries.filter((e) => !e.parentTxnId).length
+      const rTop = filteredReturns.filter((e) => !e.parentTxnId).length
+      return entriesScope({
+        kind, dayLabel: dayTitle, count: iTop, returnCount: rTop, total: iTop + rTop,
+        pieces: filteredEntries.length + filteredReturns.length - iTop - rTop, query, hidden: hiddenLabels,
+      })
+    }
+    const top = k.entries.filter((e) => !e.parentTxnId).length
+    return entriesScope({
+      kind, dayLabel: dayTitle, count: top, total: k.all.length, pieces: k.entries.length - top, query, hidden: hiddenLabels,
+    })
+  }
+  // every line in the returns file is a return: colour the whole row green (CSV carries no colour)
+  const returnsHighlights = (rows) => buildHighlights(rows, () => ({ row: 'good' }), { good: 'Returned to store' })
+  // combined file: only the return lines are green, and so is their cell in the Entry column
+  const mixedHighlights = (rows, entryCol) =>
+    buildHighlights(rows, (l) => (l.kind === 'return' ? { row: 'good', cells: entryCol >= 0 ? { [entryCol]: 'good' } : {} } : null), { good: 'Returned to store' })
+
   // Excel and CSV share the same rows (as objects); `fmt` picks the writer
-  const handleExportTable = (fmt = 'csv') => {
-    const data = exportLines.map(({ e, kind }) => ({
+  const handleExportTable = (kind, fmt = 'csv') => {
+    const k = kinds[kind]
+    const data = keepShownObjects(k.lines.map(({ e }, idx) => ({
       Date: date,
       Time: timeOf(e),
       SKU: e.itemSku,
@@ -265,46 +336,43 @@ export default function DailyIssues() {
       Quantity: e.itemType === 'kit' ? e.quantity : e.unitQuantity,
       Unit: e.itemType === 'kit' ? (e.componentId ? 'pcs' : 'sets') : e.unitAbbr || '',
       'Quantity (base units)': e.quantity,
-      Recipient: e.recipient || '',
+      [k.person]: e.recipient || '',
       Department: e.department || '',
       Event: e.eventName || '',
-      'Issued By': e.performedBy || '',
+      [kind === 'both' ? 'Issued / Returned By' : k.by]: e.performedBy || '',
       Notes: e.notes || '',
-      // added last so existing column positions are unchanged
-      Entry: kind === 'return' ? 'Return' : 'Issue',
-    }))
-    // Excel colours the returns (CSV has no colour, so it relies on the Entry column)
+      ...(kind === 'both' ? { Entry: k.lines[idx].kind === 'return' ? 'Return' : 'Issue' } : {}),
+    })), DAILY_KEYS, cols.show)
     const entryCol = data.length ? Object.keys(data[0]).indexOf('Entry') : -1
-    const hl = buildHighlights(
-      exportLines,
-      (l) => (l.kind === 'return' ? { row: 'good', cells: entryCol >= 0 ? { [entryCol]: 'good' } : {} } : null),
-      { good: 'Returned to store' }
-    )
-    return tableWriters[fmt](data, 'daily-issues', {
+    return tableWriters[fmt](data, k.file, {
       fromDate: date,
       toDate: date,
       prefiltered: true,
-      title: 'Daily Issues',
-      summary: dailyIssuesOverview(filteredEntries, filteredReturns),
+      title: k.title,
+      summary: k.overview(),
       filters: query ? [`Search: "${query}"`] : null,
-      highlights: hl,
+      highlights: kind === 'return' ? returnsHighlights(k.lines) : kind === 'both' ? mixedHighlights(k.lines, entryCol) : null,
     })
   }
 
   // The compact report layout, as a PDF or an Excel sheet
-  const handleExportReport = (fmt = 'pdf') => {
-    const headers = ['Time', 'SKU', 'Item', 'Qty', 'Recipient', 'Department', 'Event / Source', 'Issued / Returned By', 'Notes', 'Entry']
-    const rows = exportLines.map(({ e, kind }) =>
-      [timeOf(e), e.itemSku, `${e.parentTxnId ? '↳ ' : ''}${entryName(e)}`, qtyLabel(e), e.recipient, e.department, sourceLabel(e), e.performedBy, e.notes, kind === 'return' ? 'Return' : 'Issue']
+  const handleExportReport = (kind, fmt = 'pdf') => {
+    const k = kinds[kind]
+    const both = kind === 'both'
+    const allHeaders = ['Time', 'SKU', 'Item', 'Qty', k.person, 'Department', 'Event / Source', both ? 'Issued / Returned By' : k.by, 'Notes', ...(both ? ['Entry'] : [])]
+    const allRows = k.lines.map(({ e, kind: lineKind }) =>
+      [timeOf(e), e.itemSku, `${e.parentTxnId ? '↳ ' : ''}${entryName(e)}`, qtyLabel(e), e.recipient, e.department, sourceLabel(e), e.performedBy, e.notes, ...(both ? [lineKind === 'return' ? 'Return' : 'Issue'] : [])]
     )
+    const { headers, rows } = keepShown(allHeaders, allRows, DAILY_KEYS, cols.show) // only the columns switched on
+    const entryAt = headers.indexOf('Entry')
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
-    return write(`Daily Issues – ${format(parseISO(date), 'PPP')}`, headers, rows, 'daily-issues', {
+    return write(`${k.title} – ${format(parseISO(date), 'PPP')}`, headers, rows, k.file, {
       fromDate: date,
       toDate: date,
-      summary: dailyIssuesOverview(filteredEntries, filteredReturns),
+      summary: k.overview(),
       filters: query ? [`Search: "${query}"`] : null,
-      rowKinds: exportLines.map(({ e }) => (e.parentTxnId ? 'child' : 'item')),
-      highlights: buildHighlights(exportLines, (l) => (l.kind === 'return' ? { row: 'good', cells: { 9: 'good' } } : null), { good: 'Returned to store' }),
+      rowKinds: k.lines.map(({ e }) => (e.parentTxnId ? 'child' : 'item')),
+      highlights: kind === 'return' ? returnsHighlights(k.lines) : both ? mixedHighlights(k.lines, entryAt) : null,
     })
   }
 
@@ -334,6 +402,7 @@ export default function DailyIssues() {
         Returned: r.returned,
         Unit: r.unit || '',
         'Issue Entries': r.count,
+        'Return Entries': r.returnCount,
       })),
       `daily-items-used_${date}`,
       {
@@ -367,7 +436,7 @@ export default function DailyIssues() {
     )
   }
 
-  const handleExport = (fmt) => (fmt === 'csv' ? handleExportTable('csv') : handleExportReport(fmt))
+  const handleExport = (kind) => (fmt) => (fmt === 'csv' ? handleExportTable(kind, 'csv') : handleExportReport(kind, fmt))
   const handleTotalsExport = (fmt) => (fmt === 'csv' ? handleTotalsTable('csv') : handleTotalsReport(fmt))
 
   return (
@@ -378,9 +447,6 @@ export default function DailyIssues() {
           <p className="page-subtitle">
             Everything issued out on {date ? format(parseISO(date), 'EEEE, MMM d, yyyy') : '…'}
           </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <ExportButton title="Export daily issues" disabled={!exportLines.length} onExport={handleExport} />
         </div>
       </div>
 
@@ -476,7 +542,9 @@ export default function DailyIssues() {
               <div className="flex flex-wrap items-center gap-2">
                 <ExportButton
                   small
-                  title="Export items used"
+                  label="Export totals"
+                  title={`Export totals by item – ${dayTitle}`}
+                  scope={totalsScope({ dayLabel: dayTitle, count: visibleTotals.length, total: shownTotals.length, query, itemQuery: totalsQuery })}
                   disabled={visibleTotals.length === 0}
                   onExport={handleTotalsExport}
                 />
@@ -568,22 +636,59 @@ export default function DailyIssues() {
       ) : (
         <>
           <div className="card overflow-hidden">
-            <h2 className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700">
-              All issues
-              {query && <span className="ml-2 font-normal text-slate-400">({filteredTop.length} of {topLevel.length})</span>}
-            </h2>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-2">
+              <h2 className="text-sm font-semibold text-slate-700">
+                All issues
+                {query && <span className="ml-2 font-normal text-slate-400">({filteredTop.length} of {topLevel.length})</span>}
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={COLUMNS} visible={cols.visible} onChange={cols.setVisible} onReset={cols.reset} onSelectAll={cols.selectAll} />
+                <ExportButton
+                  small
+                  label="Export issues"
+                  title={`Export issues – ${dayTitle}`}
+                  scope={scopeFor('issue')}
+                  disabled={filteredEntries.length === 0}
+                  onExport={handleExport('issue')}
+                />
+                {entries.length > 0 && returns.length > 0 && (
+                  <ExportButton
+                    small
+                    label="Export issues + returns"
+                    title={`Export issues and returns – ${dayTitle}`}
+                    scope={scopeFor('both')}
+                    disabled={bothLines.length === 0}
+                    onExport={handleExport('both')}
+                />
+                )}
+              </div>
+            </div>
             <div className="overflow-x-auto">
               <table className="table-stack w-full text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                   <tr>
-                    <th className="px-4 py-3 font-medium">Time</th>
+                    {cols.show('time') && (
+                      <th className="px-4 py-3 font-medium">Time</th>
+                    )}
                     <th className="px-4 py-3 font-medium">Item</th>
-                    <th className="px-4 py-3 font-medium text-right">Qty</th>
-                    <th className="px-4 py-3 font-medium">Recipient</th>
-                    <th className="px-4 py-3 font-medium">Department</th>
-                    <th className="px-4 py-3 font-medium">Event / Source</th>
-                    <th className="px-4 py-3 font-medium">Issued by</th>
-                    <th className="px-4 py-3 font-medium">Notes</th>
+                    {cols.show('qty') && (
+                      <th className="px-4 py-3 font-medium text-right">Qty</th>
+                    )}
+                    {cols.show('person') && (
+                      <th className="px-4 py-3 font-medium">Recipient</th>
+                    )}
+                    {cols.show('department') && (
+                      <th className="px-4 py-3 font-medium">Department</th>
+                    )}
+                    {cols.show('source') && (
+                      <th className="px-4 py-3 font-medium">Event / Source</th>
+                    )}
+                    {cols.show('by') && (
+                      <th className="px-4 py-3 font-medium">Issued by</th>
+                    )}
+                    {cols.show('notes') && (
+                      <th className="px-4 py-3 font-medium">Notes</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -592,9 +697,11 @@ export default function DailyIssues() {
                     const open = openKits.has(e.id)
                     const row = (x, child) => (
                       <tr key={x.id} className={child ? 'bg-slate-50/70 text-slate-600' : 'hover:bg-slate-50'}>
-                        <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">
-                          {child ? '' : timeOf(x)}
-                        </td>
+                        {cols.show('time') && (
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">
+                            {child ? '' : timeOf(x)}
+                          </td>
+                        )}
                         <td className={`px-4 ${child ? 'py-1.5 pl-10' : 'py-3'}`}>
                           {child ? (
                             <span><span className="mr-1 text-slate-300">↳</span>{x.componentName}</span>
@@ -623,14 +730,26 @@ export default function DailyIssues() {
                             </div>
                           )}
                         </td>
-                        <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-medium'}`}>
-                          {qtyLabel(x)}
-                        </td>
-                        <td className="px-4 py-3">{child ? '' : x.recipient || '—'}</td>
-                        <td className="px-4 py-3 text-slate-600">{child ? '' : x.department || '—'}</td>
-                        <td className="px-4 py-3 text-slate-600">{child ? '' : sourceLabel(x)}</td>
-                        <td className="px-4 py-3 text-slate-500">{child ? '' : x.performedBy || '—'}</td>
-                        <td className="px-4 py-3 text-slate-500">{child ? '' : x.notes || '—'}</td>
+                        {cols.show('qty') && (
+                          <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-medium'}`}>
+                            {qtyLabel(x)}
+                          </td>
+                        )}
+                        {cols.show('person') && (
+                          <td className="px-4 py-3">{child ? '' : x.recipient || '—'}</td>
+                        )}
+                        {cols.show('department') && (
+                          <td className="px-4 py-3 text-slate-600">{child ? '' : x.department || '—'}</td>
+                        )}
+                        {cols.show('source') && (
+                          <td className="px-4 py-3 text-slate-600">{child ? '' : sourceLabel(x)}</td>
+                        )}
+                        {cols.show('by') && (
+                          <td className="px-4 py-3 text-slate-500">{child ? '' : x.performedBy || '—'}</td>
+                        )}
+                        {cols.show('notes') && (
+                          <td className="px-4 py-3 text-slate-500">{child ? '' : x.notes || '—'}</td>
+                        )}
                       </tr>
                     )
                     return [row(e, false), ...(open ? parts.map((p) => row(p, true)) : [])]
@@ -640,7 +759,7 @@ export default function DailyIssues() {
             </div>
             {issuesPages > 1 && (
               <div className="px-4 pb-4">
-                <Pagination page={issuesPage} totalPages={issuesPages} onPageChange={setIssuesPage} />
+                <Pagination page={currentIssuesPage} totalPages={issuesPages} onPageChange={setIssuesPage} />
               </div>
             )}
           </div>
@@ -654,6 +773,27 @@ export default function DailyIssues() {
               <span className="font-normal text-green-700">
                 ({query ? `${filteredReturnsTop.length} of ${returnsTop.length}` : returnsTop.length})
               </span>
+              <span className="ml-auto flex flex-wrap items-center gap-2 font-normal">
+                <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={COLUMNS} visible={cols.visible} onChange={cols.setVisible} onReset={cols.reset} onSelectAll={cols.selectAll} />
+                <ExportButton
+                  small
+                  label="Export returns"
+                  title={`Export returns – ${dayTitle}`}
+                  scope={scopeFor('return')}
+                  disabled={filteredReturns.length === 0}
+                  onExport={handleExport('return')}
+                />
+                {entries.length > 0 && returns.length > 0 && (
+                  <ExportButton
+                    small
+                    label="Export issues + returns"
+                    title={`Export issues and returns – ${dayTitle}`}
+                    scope={scopeFor('both')}
+                    disabled={bothLines.length === 0}
+                    onExport={handleExport('both')}
+                />
+                )}
+              </span>
             </h2>
             {filteredReturnsTop.length === 0 ? (
               <p className="px-4 py-6 text-center text-sm text-slate-400">No returns match this search.</p>
@@ -662,14 +802,28 @@ export default function DailyIssues() {
                 <table className="table-stack w-full text-left text-sm">
                   <thead className="border-b border-green-100 bg-green-50/60 text-xs uppercase text-green-800">
                     <tr>
-                      <th className="px-4 py-3 font-medium">Time</th>
+                      {cols.show('time') && (
+                        <th className="px-4 py-3 font-medium">Time</th>
+                      )}
                       <th className="px-4 py-3 font-medium">Item</th>
-                      <th className="px-4 py-3 font-medium text-right">Qty</th>
-                      <th className="px-4 py-3 font-medium">Returned by</th>
-                      <th className="px-4 py-3 font-medium">Department</th>
-                      <th className="px-4 py-3 font-medium">Event / Source</th>
-                      <th className="px-4 py-3 font-medium">Recorded by</th>
-                      <th className="px-4 py-3 font-medium">Notes</th>
+                      {cols.show('qty') && (
+                        <th className="px-4 py-3 font-medium text-right">Qty</th>
+                      )}
+                      {cols.show('person') && (
+                        <th className="px-4 py-3 font-medium">Returned by</th>
+                      )}
+                      {cols.show('department') && (
+                        <th className="px-4 py-3 font-medium">Department</th>
+                      )}
+                      {cols.show('source') && (
+                        <th className="px-4 py-3 font-medium">Event / Source</th>
+                      )}
+                      {cols.show('by') && (
+                        <th className="px-4 py-3 font-medium">Recorded by</th>
+                      )}
+                      {cols.show('notes') && (
+                        <th className="px-4 py-3 font-medium">Notes</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-green-100">
@@ -678,7 +832,9 @@ export default function DailyIssues() {
                       const open = openKits.has(e.id)
                       const row = (x, child) => (
                         <tr key={x.id} className={child ? 'bg-green-50/40 text-slate-600' : 'bg-green-50/70 hover:bg-green-50'}>
-                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">{child ? '' : timeOf(x)}</td>
+                          {cols.show('time') && (
+                            <td className="whitespace-nowrap px-4 py-3 tabular-nums text-slate-500">{child ? '' : timeOf(x)}</td>
+                          )}
                           <td className={`px-4 ${child ? 'py-1.5 pl-10' : 'py-3'}`}>
                             {child ? (
                               <span><span className="mr-1 text-slate-300">↳</span>{x.componentName}</span>
@@ -707,14 +863,26 @@ export default function DailyIssues() {
                               </div>
                             )}
                           </td>
-                          <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-semibold text-green-800'}`}>
-                            {qtyLabel(x)}
-                          </td>
-                          <td className="px-4 py-3">{child ? '' : x.recipient || '—'}</td>
-                          <td className="px-4 py-3 text-slate-600">{child ? '' : x.department || '—'}</td>
-                          <td className="px-4 py-3 text-slate-600">{child ? '' : sourceLabel(x)}</td>
-                          <td className="px-4 py-3 text-slate-500">{child ? '' : x.performedBy || '—'}</td>
-                          <td className="px-4 py-3 text-slate-500">{child ? '' : x.notes || '—'}</td>
+                          {cols.show('qty') && (
+                            <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-semibold text-green-800'}`}>
+                              {qtyLabel(x)}
+                            </td>
+                          )}
+                          {cols.show('person') && (
+                            <td className="px-4 py-3">{child ? '' : x.recipient || '—'}</td>
+                          )}
+                          {cols.show('department') && (
+                            <td className="px-4 py-3 text-slate-600">{child ? '' : x.department || '—'}</td>
+                          )}
+                          {cols.show('source') && (
+                            <td className="px-4 py-3 text-slate-600">{child ? '' : sourceLabel(x)}</td>
+                          )}
+                          {cols.show('by') && (
+                            <td className="px-4 py-3 text-slate-500">{child ? '' : x.performedBy || '—'}</td>
+                          )}
+                          {cols.show('notes') && (
+                            <td className="px-4 py-3 text-slate-500">{child ? '' : x.notes || '—'}</td>
+                          )}
                         </tr>
                       )
                       return [row(e, false), ...(open ? parts.map((p) => row(p, true)) : [])]

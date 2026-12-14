@@ -26,7 +26,7 @@ export const ROUTES = [
   { path: '/planner', title: 'Event Planner', parent: '/', hideFromManager: true },
   { path: '/activation', title: 'Activation Sheets', parent: '/', hideFromManager: true },
   { path: '/activity', title: 'Activity', parent: '/' },
-  { path: '/faults', title: 'Faulty Items', parent: '/' },
+  { path: '/faults', title: 'Faults & Missing', parent: '/' },
   { path: '/recovered-parts', title: 'Recovered Parts', parent: '/' },
   { path: '/stock-count', title: 'Stock Count', parent: '/' },
   { path: '/stock-count/:id', title: 'Stock Count', parent: '/stock-count' },

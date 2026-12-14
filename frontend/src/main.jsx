@@ -11,6 +11,10 @@ import { BrandingProvider } from './context/BrandingContext'
 import { InventoryProvider } from './context/InventoryContext'
 import { TourProvider } from './components/Tour'
 import './index.css'
+import { installKeyboardInset } from './utils/keyboardInset'
+
+// phones: lift bottom-pinned dialogs / bars above the on-screen keyboard (see utils/keyboardInset.js)
+installKeyboardInset()
 
 // After a new release the old hashed chunk files are gone. A tab that was left open then fails when it
 // lazy-loads a page. Reload once (sessionStorage guard against a loop) so it picks up the new version.

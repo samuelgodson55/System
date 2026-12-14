@@ -650,6 +650,14 @@ export default function DepartmentHistory() {
               }
               refreshAfterEdit()
             }}
+            onMerged={(fromNames, res) => {
+              // if the filtered department was merged away, show the one it went into
+              if (department && fromNames.some((n) => n.toLowerCase() === department.toLowerCase())) {
+                setDeptText(res.department)
+                setFilters({ department: res.department })
+              }
+              refreshAfterEdit()
+            }}
           />
           <PeopleManagerModal open={managing === 'people'} onClose={() => setManaging(null)} onMerged={refreshAfterEdit} />
         </>

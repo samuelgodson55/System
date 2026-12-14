@@ -53,10 +53,23 @@ export function dailyIssuesOverview(entries, returns = []) {
   ]
 }
 
+/** Daily Issues page, "Returned to store" export: top-level return lines for the day (piece lines belong to their kit). */
+export function dailyReturnsOverview(returns) {
+  const top = (returns || []).filter((e) => !e.parentTxnId)
+  return [
+    { label: 'Return transactions', value: fmt(top.length) },
+    { label: 'Different items returned', value: fmt(uniq(top.map((e) => e.itemSku || e.itemName)).size) },
+    { label: 'Returned by', value: fmt(uniq(top.map((e) => e.recipient)).size) },
+    { label: 'Departments', value: fmt(uniq(top.map((e) => e.department)).size) },
+    { label: 'Recorded by', value: fmt(uniq(top.map((e) => e.performedBy)).size) },
+  ]
+}
+
 /** Transaction lists (item history, event stock). */
 export function transactionsOverview(txns, { currentStock } = {}) {
   const list = txns || []
-  const by = (t) => list.filter((x) => x.type === t)
+  // lines made from Faults & Missing are not receipts or issues to anybody
+  const by = (t) => list.filter((x) => x.type === t && !['faulty', 'missing', 'unaccounted', 'restocked'].includes(x.source))
   const dates = list.map((x) => x.createdAt).filter(Boolean).sort()
   const day = (d) => (d ? String(d).slice(0, 10) : '')
   return [

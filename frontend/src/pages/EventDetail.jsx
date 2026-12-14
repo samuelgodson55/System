@@ -1,3 +1,4 @@
+import { keepShown, keepShownObjects, keyMap } from '../utils/tableColumns'
 import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { usePageTitle } from '../hooks/usePageTitle'
@@ -13,6 +14,7 @@ import { useInventory } from '../context/InventoryContext'
 import { api } from '../utils/api'
 import StatusBadge from '../components/StatusBadge'
 import { formatDate, formatDateTime } from '../utils/format'
+import BackdatedBadge from '../components/BackdatedBadge'
 import { exportRowsToXLSX, exportToPDF, filterByDateRange, tableWriters } from '../utils/export'
 import { highlightsForTransactionRows, highlightsForUsage } from '../utils/highlight'
 import { transactionsOverview, eventDatesLabel } from '../utils/exportSummary'
@@ -24,13 +26,47 @@ import { splitUsageByPeriod } from '../utils/eventUsagePeriods'
 import { baseAbbr } from '../utils/units'
 import { describeQty, describeEntered } from '../utils/qtyDisplay'
 import SearchBar from '../components/SearchBar'
+import ColumnPicker from '../components/ColumnPicker'
+import { useColumnChoice } from '../hooks/useColumnChoice'
 import { filterBySearch, normaliseQuery, sumIfSameUnit } from '../utils/usageSearch'
 import { PageSkeleton, RowsSkeleton } from '../components/Skeleton'
 
 const USAGE_PER_PAGE = 8 // rows of "Stock Used" per page, so the Transaction Log below stays in place
 const LOG_PER_PAGE = 15 // rows of the Transaction Log per page (exports still cover every row)
 
+const USAGE_COLUMNS = [
+  { key: 'item', label: 'Item', locked: true },
+  { key: 'type', label: 'Type' },
+  { key: 'issued', label: 'Issued' },
+  { key: 'returned', label: 'Returned' },
+  { key: 'net', label: 'Net used' },
+]
+const LOG_COLUMNS = [
+  { key: 'date', label: 'Date' },
+  { key: 'type', label: 'Type' },
+  { key: 'item', label: 'Item', locked: true },
+  { key: 'qty', label: 'Qty' },
+  { key: 'person', label: 'Recipient' },
+  { key: 'dept', label: 'Department' },
+  { key: 'notes', label: 'Notes' },
+  { key: 'by', label: 'Recorded by' },
+]
+
+// export column -> "Show columns" switch (columns without one are always exported)
+const LOG_KEYS = keyMap({
+  Date: 'date', Type: 'type', Quantity: 'qty', Qty: 'qty', Unit: 'qty', 'Base Qty': 'qty',
+  Recipient: 'person', Department: 'dept', Dept: 'dept', Notes: 'notes', By: 'by',
+})
+// the period columns and base-unit figures belong to "Net used" on screen
+const usageKeys = (periodCols) => {
+  const map = { Type: 'type', Issued: 'issued', Returned: 'returned', 'Net Used': 'net', 'Net used': 'net', 'Net used (base qty)': 'net', 'Base unit': 'net' }
+  for (const c of periodCols) map[c.header] = 'net'
+  return keyMap(map)
+}
+
 export default function EventDetail() {
+  const ucols = useColumnChoice('event_stock_used', USAGE_COLUMNS)
+  const lcols = useColumnChoice('event_log', LOG_COLUMNS)
   const { id } = useParams()
   const { events, items, units, getUnit, loading: inventoryLoading } = useInventory()
   const [usagePage, setUsagePage] = useState(1)
@@ -176,7 +212,7 @@ export default function EventDetail() {
   const handleUsageTable = (fmt = 'csv') => {
     if (shownUsage.length === 0) return
     const cols = periodCols()
-    const usageData = shownUsage.map((r) => ({
+    const usageData = keepShownObjects(shownUsage.map((r) => ({
         Item: r.label,
         SKU: r.item?.sku || '',
         Type: usageType(r),
@@ -186,7 +222,7 @@ export default function EventDetail() {
         ...Object.fromEntries(cols.map((c) => [c.header, r.periodText[c.key]])),
         'Net used (base qty)': r.net,
         'Base unit': r.unitLabel,
-      }))
+      })), usageKeys(cols), ucols.show)
     return tableWriters[fmt](
       usageData,
       `event_stock_used_${event.name}`,
@@ -204,10 +240,11 @@ export default function EventDetail() {
     if (shownUsage.length === 0) return
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
     const cols = periodCols()
-    const usageHeaders = ['Item', 'SKU', 'Type', 'Issued', 'Returned', 'Net used', ...cols.map((c) => c.header), 'Net used (base qty)', 'Base unit']
-    const usageRowsOut = shownUsage.map((r) => [
+    const allUsageHeaders = ['Item', 'SKU', 'Type', 'Issued', 'Returned', 'Net used', ...cols.map((c) => c.header), 'Net used (base qty)', 'Base unit']
+    const allUsageRows = shownUsage.map((r) => [
       r.label, r.item?.sku || '', usageType(r), r.issuedText, r.returnedText, r.netText, ...cols.map((c) => r.periodText[c.key]), r.net, r.unitLabel,
     ])
+    const { headers: usageHeaders, rows: usageRowsOut } = keepShown(allUsageHeaders, allUsageRows, usageKeys(cols), ucols.show) // only the columns switched on
     return write(
       `Stock Used — ${event.name}`,
       usageHeaders,
@@ -221,7 +258,7 @@ export default function EventDetail() {
 
   // Excel and CSV share the same rows (as objects); `fmt` picks the writer
   const handleExportTable = (exportFrom, exportTo, fmt = 'csv') => {
-    const data = filterByDateRange(txns, 'createdAt', exportFrom, exportTo).map((t) => {
+    const data = keepShownObjects(filterByDateRange(txns, 'createdAt', exportFrom, exportTo).map((t) => {
       const item = items.find((i) => i.id === t.itemId)
       const unit = getUnit(t.unitId)
       return {
@@ -238,7 +275,7 @@ export default function EventDetail() {
         Notes: t.notes || '',
         By: t.performedBy,
       }
-    })
+    }), LOG_KEYS, lcols.show)
     if (data.length === 0) return 'No transactions in the selected date range.'
     return tableWriters[fmt](data, `event_${event.name.replace(/\s+/g, '_')}`, {
       fromDate: exportFrom,
@@ -259,8 +296,8 @@ export default function EventDetail() {
   const handleExportReport = (exportFrom, exportTo, fmt = 'pdf') => {
     const list = filterByDateRange(txns, 'createdAt', exportFrom, exportTo)
     if (list.length === 0) return 'No transactions in the selected date range.'
-    const headers = ['Date', 'Type', 'Item', 'Period', 'Qty', 'Unit', 'Recipient', 'Dept', 'By']
-    const rows = list.map((t) => {
+    const allHeaders = ['Date', 'Type', 'Item', 'Period', 'Qty', 'Unit', 'Recipient', 'Dept', 'By']
+    const allRows = list.map((t) => {
       const item = items.find((i) => i.id === t.itemId)
       const unit = getUnit(t.unitId)
       return [
@@ -275,6 +312,7 @@ export default function EventDetail() {
         t.performedBy,
       ]
     })
+    const { headers, rows } = keepShown(allHeaders, allRows, LOG_KEYS, lcols.show) // only the columns switched on
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
     return write(`Event Stock — ${event.name}`, headers, rows, `event_${event.name}`, {
       fromDate: exportFrom,
@@ -344,6 +382,7 @@ export default function EventDetail() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <h2 className="font-semibold">Stock Used for this Event</h2>
           <div className="flex flex-wrap items-center gap-2">
+            <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={USAGE_COLUMNS} visible={ucols.visible} onChange={ucols.setVisible} onReset={ucols.reset} onSelectAll={ucols.selectAll} />
             <ExportButton small title="Export stock used" disabled={shownUsage.length === 0} onExport={handleUsageExport} />
           </div>
         </div>
@@ -387,10 +426,18 @@ export default function EventDetail() {
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Item</th>
-                  <th className="px-4 py-3 font-medium">Type</th>
-                  <th className="px-4 py-3 font-medium text-right">Issued</th>
-                  <th className="px-4 py-3 font-medium text-right">Returned</th>
-                  <th className="px-4 py-3 font-medium text-right">Net used</th>
+                  {ucols.show('type') && (
+                    <th className="px-4 py-3 font-medium">Type</th>
+                  )}
+                  {ucols.show('issued') && (
+                    <th className="px-4 py-3 font-medium text-right">Issued</th>
+                  )}
+                  {ucols.show('returned') && (
+                    <th className="px-4 py-3 font-medium text-right">Returned</th>
+                  )}
+                  {ucols.show('net') && (
+                    <th className="px-4 py-3 font-medium text-right">Net used</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -409,18 +456,26 @@ export default function EventDetail() {
                       )}
                       <p className="text-xs text-slate-400">{row.item?.sku}</p>
                     </td>
-                    <td className="px-4 py-3">
-                      <StatusBadge status={row.componentId ? 'component' : row.item?.itemType || 'consumable'}>
-                        {row.componentId ? 'piece' : row.item?.itemType || 'consumable'}
-                      </StatusBadge>
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">{row.issuedText}</td>
-                    <td className="px-4 py-3 text-right tabular-nums text-sky-600">
-                      {row.returnedText}
-                    </td>
-                    <td className="px-4 py-3 text-right font-medium tabular-nums">
-                      {row.netText}
-                    </td>
+                    {ucols.show('type') && (
+                      <td className="px-4 py-3">
+                        <StatusBadge status={row.componentId ? 'component' : row.item?.itemType || 'consumable'}>
+                          {row.componentId ? 'piece' : row.item?.itemType || 'consumable'}
+                        </StatusBadge>
+                      </td>
+                    )}
+                    {ucols.show('issued') && (
+                      <td className="px-4 py-3 text-right tabular-nums">{row.issuedText}</td>
+                    )}
+                    {ucols.show('returned') && (
+                      <td className="px-4 py-3 text-right tabular-nums text-sky-600">
+                        {row.returnedText}
+                      </td>
+                    )}
+                    {ucols.show('net') && (
+                      <td className="px-4 py-3 text-right font-medium tabular-nums">
+                        {row.netText}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -439,6 +494,7 @@ export default function EventDetail() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <h2 className="font-semibold">Transaction Log</h2>
           <div className="flex flex-wrap items-center gap-2">
+            <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={LOG_COLUMNS} visible={lcols.visible} onChange={lcols.setVisible} onReset={lcols.reset} onSelectAll={lcols.selectAll} />
             <ExportButton
               small
               title="Export event transactions"
@@ -461,14 +517,28 @@ export default function EventDetail() {
             <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Date</th>
-                  <th className="px-4 py-3 font-medium">Type</th>
+                  {lcols.show('date') && (
+                    <th className="px-4 py-3 font-medium">Date</th>
+                  )}
+                  {lcols.show('type') && (
+                    <th className="px-4 py-3 font-medium">Type</th>
+                  )}
                   <th className="px-4 py-3 font-medium">Item</th>
-                  <th className="px-4 py-3 font-medium text-right">Qty</th>
-                  <th className="px-4 py-3 font-medium">Recipient</th>
-                  <th className="px-4 py-3 font-medium">Dept</th>
-                  <th className="px-4 py-3 font-medium">Notes</th>
-                  <th className="px-4 py-3 font-medium">By</th>
+                  {lcols.show('qty') && (
+                    <th className="px-4 py-3 font-medium text-right">Qty</th>
+                  )}
+                  {lcols.show('person') && (
+                    <th className="px-4 py-3 font-medium">Recipient</th>
+                  )}
+                  {lcols.show('dept') && (
+                    <th className="px-4 py-3 font-medium">Dept</th>
+                  )}
+                  {lcols.show('notes') && (
+                    <th className="px-4 py-3 font-medium">Notes</th>
+                  )}
+                  {lcols.show('by') && (
+                    <th className="px-4 py-3 font-medium">By</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -477,19 +547,24 @@ export default function EventDetail() {
                   const unit = getUnit(t.unitId)
                   return (
                     <tr key={t.id} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap px-4 py-3 text-slate-500">
-                        {formatDateTime(t.createdAt)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          {t.type === 'return' ? (
-                            <RotateCcw className="h-4 w-4 text-sky-500" />
-                          ) : (
-                            <ArrowUpFromLine className="h-4 w-4 text-amber-500" />
-                          )}
-                          <StatusBadge status={t.type}>{t.type}</StatusBadge>
-                        </div>
-                      </td>
+                      {lcols.show('date') && (
+                        <td className="whitespace-nowrap px-4 py-3 text-slate-500">
+                          {formatDateTime(t.createdAt)}
+                          <BackdatedBadge txn={t} />
+                        </td>
+                      )}
+                      {lcols.show('type') && (
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            {t.type === 'return' ? (
+                              <RotateCcw className="h-4 w-4 text-sky-500" />
+                            ) : (
+                              <ArrowUpFromLine className="h-4 w-4 text-amber-500" />
+                            )}
+                            <StatusBadge status={t.type}>{t.type}</StatusBadge>
+                          </div>
+                        </td>
+                      )}
                       <td className="px-4 py-3">
                         {item ? (
                           <Link
@@ -507,15 +582,25 @@ export default function EventDetail() {
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {item?.itemType === 'kit'
-                          ? `${t.quantity} ${t.componentId ? 'pcs' : t.quantity === 1 ? 'set' : 'sets'}`
-                          : `${t.unitQuantity} ${unit?.abbreviation || ''}`}
-                      </td>
-                      <td className="px-4 py-3">{t.recipient || '—'}</td>
-                      <td className="px-4 py-3">{t.department || '—'}</td>
-                      <td className="px-4 py-3 text-slate-500">{t.notes || '—'}</td>
-                      <td className="px-4 py-3 text-slate-500">{t.performedBy}</td>
+                      {lcols.show('qty') && (
+                        <td className="px-4 py-3 text-right tabular-nums">
+                          {item?.itemType === 'kit'
+                            ? `${t.quantity} ${t.componentId ? 'pcs' : t.quantity === 1 ? 'set' : 'sets'}`
+                            : `${t.unitQuantity} ${unit?.abbreviation || ''}`}
+                        </td>
+                      )}
+                      {lcols.show('person') && (
+                        <td className="px-4 py-3">{t.recipient || '—'}</td>
+                      )}
+                      {lcols.show('dept') && (
+                        <td className="px-4 py-3">{t.department || '—'}</td>
+                      )}
+                      {lcols.show('notes') && (
+                        <td className="px-4 py-3 text-slate-500">{t.notes || '—'}</td>
+                      )}
+                      {lcols.show('by') && (
+                        <td className="px-4 py-3 text-slate-500">{t.performedBy}</td>
+                      )}
                     </tr>
                   )
                 })}

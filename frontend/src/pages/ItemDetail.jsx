@@ -1,4 +1,6 @@
+import { keepShown, keepShownObjects, keyMap } from '../utils/tableColumns'
 import { useEffect, useMemo, useState } from 'react'
+import { ledgerWord } from '../utils/faultKinds'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { usePermissions } from '../hooks/usePermissions'
 import {
@@ -13,6 +15,8 @@ import {
   Lock,
   LockOpen,
   History,
+  ArrowRightLeft,
+  X,
 } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import { api } from '../utils/api'
@@ -20,6 +24,11 @@ import StatusBadge from '../components/StatusBadge'
 import IssueHoldBadge from '../components/IssueHoldBadge'
 import IssueHoldModal from '../components/IssueHoldModal'
 import EditTransactionModal from '../components/EditTransactionModal'
+import ColumnPicker from '../components/ColumnPicker'
+import { useColumnChoice } from '../hooks/useColumnChoice'
+import MoveToPlaceModal from '../components/MoveToPlaceModal'
+import { isMovable, placeOf } from '../utils/ledgerPlace'
+import BackdatedBadge from '../components/BackdatedBadge'
 import { formatDateTime } from '../utils/format'
 import { exportRowsToXLSX, exportToPDF, filterByDateRange, tableWriters } from '../utils/export'
 import { highlightsForTransactionRows } from '../utils/highlight'
@@ -40,12 +49,33 @@ import { toast } from '../utils/toast'
 import { PageSkeleton, RowsSkeleton } from '../components/Skeleton'
 import { makeMatcher } from '../utils/search'
 
+// Item history columns. Date, type, quantity and (for admins) the tick box and actions always stay.
+const HISTORY_COLUMNS = [
+  { key: 'date', label: 'Date', locked: true },
+  { key: 'type', label: 'Type', locked: true },
+  { key: 'piece', label: 'Piece (kits)' },
+  { key: 'qty', label: 'Qty', locked: true },
+  { key: 'recipient', label: 'Recipient' },
+  { key: 'dept', label: 'Department' },
+  { key: 'source', label: 'Issued for / source' },
+  { key: 'details', label: 'Details' },
+  { key: 'by', label: 'Recorded by' },
+]
+
+// export column -> "Show columns" switch (columns without one are always exported)
+const HISTORY_KEYS = keyMap({
+  Date: 'date', Type: 'type', Piece: 'piece', Quantity: 'qty', Unit: 'qty', 'Base Qty': 'qty', Qty: 'qty',
+  Recipient: 'recipient', Department: 'dept', Dept: 'dept', Source: 'source', Event: 'source',
+  Vendor: 'details', Notes: 'details', By: 'by',
+})
+
 const KIT_PAGE_SIZE = 10
 const HISTORY_PAGE_SIZE = 10
 const EXPORT_CHUNK = 2000
 
 export default function ItemDetail() {
   const confirm = useConfirm()
+  const hcols = useColumnChoice('item_history', HISTORY_COLUMNS)
   const { id } = useParams()
   const navigate = useNavigate()
   const { isAdmin, canManage: canManageHold, canOperateStock } = usePermissions()
@@ -59,6 +89,9 @@ export default function ItemDetail() {
   const [editTxn, setEditTxn] = useState(null) // ledger line open in EditTransactionModal
   const [txnActionBusy, setTxnActionBusy] = useState(null) // id currently being deleted
   const [departments, setDepartments] = useState([])
+  const [moveLines, setMoveLines] = useState(null) // ledger lines open in MoveToPlaceModal
+  const [selected, setSelected] = useState(() => new Set()) // admin: ticked history lines
+  const [reloadTick, setReloadTick] = useState(0) // bump to re-read the visible history page
 
   const item = items.find((i) => i.id === id)
   usePageTitle(item?.name)
@@ -81,6 +114,7 @@ export default function ItemDetail() {
     setPieceFilter('all')
   }, [id])
   useEffect(() => setHistoryPage(1), [pieceFilter])
+  useEffect(() => setSelected(new Set()), [id, historyPage, pieceFilter])
   useEffect(() => setKitPage(1), [kitSearch])
 
   // Department names for the edit-details datalist (admin only)
@@ -126,8 +160,17 @@ export default function ItemDetail() {
     return () => {
       live = false
     }
-  }, [id, stamp, historyPage, pieceFilter, isKit])
+  }, [id, stamp, historyPage, pieceFilter, isKit, reloadTick])
   const txns = history.rows
+  const movableRows = txns.filter((t) => isMovable(t))
+  const selectedRows = txns.filter((t) => selected.has(t.id))
+  const allTicked = movableRows.length > 0 && movableRows.every((t) => selected.has(t.id))
+  const toggleRow = (tid) =>
+    setSelected((s) => {
+      const n = new Set(s)
+      n.has(tid) ? n.delete(tid) : n.add(tid)
+      return n
+    })
   const historyPages = Math.max(1, Math.ceil(history.total / HISTORY_PAGE_SIZE))
 
   // Kit lines are paged in the browser (they all arrive with the item); a search box narrows long kits
@@ -149,6 +192,7 @@ export default function ItemDetail() {
         ...(isKit && pieceFilter !== 'all' ? { piece: pieceFilter } : {}),
         ...(from ? { from } : {}),
         ...(to ? { to } : {}),
+        ...(from || to ? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } : {}), // a day = the viewer's own day
         limit: EXPORT_CHUNK,
         offset,
       })
@@ -228,7 +272,7 @@ export default function ItemDetail() {
     } catch (e) {
       return e.message || 'Could not load the history to export.'
     }
-    const data = filterByDateRange(all, 'createdAt', exportFrom, exportTo).map((t) => {
+    const data = keepShownObjects(filterByDateRange(all, 'createdAt', exportFrom, exportTo).map((t) => {
       const unit = getUnit(t.unitId)
       const evt = events.find((e) => e.id === t.eventId)
       return {
@@ -246,7 +290,7 @@ export default function ItemDetail() {
         Notes: t.notes || '',
         By: t.performedBy,
       }
-    })
+    }), HISTORY_KEYS, hcols.show)
     if (data.length === 0) return 'No transactions in the selected date range.'
     return tableWriters[fmt](data, `history_${item.sku}`, {
       fromDate: exportFrom,
@@ -273,8 +317,8 @@ export default function ItemDetail() {
     }
     const list = filterByDateRange(all, 'createdAt', exportFrom, exportTo)
     if (list.length === 0) return 'No transactions in the selected date range.'
-    const headers = ['Date', 'Type', ...(isKit ? ['Piece'] : []), 'Qty', 'Unit', 'Recipient', 'Dept', 'Source', 'Notes', 'By']
-    const rows = list.map((t) => {
+    const allHeaders = ['Date', 'Type', ...(isKit ? ['Piece'] : []), 'Qty', 'Unit', 'Recipient', 'Dept', 'Source', 'Notes', 'By']
+    const allRows = list.map((t) => {
       const unit = getUnit(t.unitId)
       return [
         formatDateTime(t.createdAt),
@@ -289,6 +333,7 @@ export default function ItemDetail() {
         t.performedBy,
       ]
     })
+    const { headers, rows } = keepShown(allHeaders, allRows, HISTORY_KEYS, hcols.show) // only the columns switched on
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
     return write(`History — ${item.name}`, headers, rows, `history_${item.sku}`, {
       fromDate: exportFrom,
@@ -626,6 +671,7 @@ export default function ItemDetail() {
                 ))}
               </Select>
             )}
+            <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={HISTORY_COLUMNS.filter((c) => c.key !== 'piece' || isKit)} visible={hcols.visible} onChange={hcols.setVisible} onReset={hcols.reset} onSelectAll={hcols.selectAll} />
             <ExportButton small title="Export history" withRange rangeLabel="Transaction date" onExport={handleExport} />
           </div>
         </div>
@@ -638,18 +684,56 @@ export default function ItemDetail() {
           <p className="px-5 py-10 text-center text-sm text-slate-400">No transactions yet</p>
         ) : (
           <div className="overflow-x-auto">
+            {isAdmin && selectedRows.length > 0 && (
+              <div className="sticky left-0 flex flex-wrap items-center gap-3 border-b border-primary-100 bg-primary-50 px-5 py-2.5 text-sm">
+                <span className="font-medium text-primary-900">{selectedRows.length} selected</span>
+                <button type="button" className="btn-primary inline-flex items-center gap-1.5 py-1 text-xs" onClick={() => setMoveLines(selectedRows)}>
+                  <ArrowRightLeft className="h-3.5 w-3.5" /> Move to event / site
+                </button>
+                <button type="button" className="inline-flex items-center gap-1 text-xs text-slate-600 hover:underline" onClick={() => setSelected(new Set())}>
+                  <X className="h-3.5 w-3.5" /> Clear
+                </button>
+              </div>
+            )}
+            {isAdmin && selectedRows.length === 0 && movableRows.some((t) => !t.eventId && t.type === 'issue') && (
+              <p className="border-b border-slate-100 bg-slate-50 px-5 py-2 text-xs text-slate-500">
+                Issued to the wrong place? Tick the entries (or press <strong>Move</strong> on one) to change it to an event or the site. Nothing is deleted and stock stays the same.
+              </p>
+            )}
             <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
+                  {isAdmin && (
+                    <th className="w-8 px-3 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all entries on this page that can be moved"
+                        title="Select all that can be moved"
+                        disabled={movableRows.length === 0}
+                        checked={allTicked}
+                        onChange={() => setSelected(allTicked ? new Set() : new Set(movableRows.map((t) => t.id)))}
+                      />
+                    </th>
+                  )}
                   <th className="px-4 py-3 font-medium">Date</th>
                   <th className="px-4 py-3 font-medium">Type</th>
-                  {isKit && <th className="px-4 py-3 font-medium">Piece</th>}
+                  {isKit && hcols.show('piece') && <th className="px-4 py-3 font-medium">Piece</th>}
                   <th className="px-4 py-3 font-medium text-right">Qty</th>
-                  <th className="px-4 py-3 font-medium">Recipient</th>
-                  <th className="px-4 py-3 font-medium">Dept</th>
-                  <th className="px-4 py-3 font-medium">Source</th>
-                  <th className="px-4 py-3 font-medium">Details</th>
-                  <th className="px-4 py-3 font-medium">By</th>
+                  {hcols.show('recipient') && (
+                    <th className="px-4 py-3 font-medium">Recipient</th>
+                  )}
+                  {hcols.show('dept') && (
+                    <th className="px-4 py-3 font-medium">Dept</th>
+                  )}
+                  {hcols.show('source') && (
+                    <th className="px-4 py-3 font-medium">{isAdmin ? 'Issued for / source' : 'Source'}</th>
+                  )}
+                  {hcols.show('details') && (
+                    <th className="px-4 py-3 font-medium">Details</th>
+                  )}
+                  {hcols.show('by') && (
+                    <th className="px-4 py-3 font-medium">By</th>
+                  )}
                   {isAdmin && <th className="px-4 py-3 font-medium text-right">Actions</th>}
                 </tr>
               </thead>
@@ -660,17 +744,30 @@ export default function ItemDetail() {
                   const isKitLine = isKit || t.componentId || t.parentTxnId
                   const busy = txnActionBusy === t.id
                   return (
-                    <tr key={t.id} className="hover:bg-slate-50">
+                    <tr key={t.id} className={selected.has(t.id) ? 'bg-primary-50/60' : 'hover:bg-slate-50'}>
+                      {isAdmin && (
+                        <td className="w-8 px-3 py-3">
+                          {isMovable(t) && (
+                            <input
+                              type="checkbox"
+                              aria-label="Select this entry"
+                              checked={selected.has(t.id)}
+                              onChange={() => toggleRow(t.id)}
+                            />
+                          )}
+                        </td>
+                      )}
                       <td className="whitespace-nowrap px-4 py-3 text-slate-500">
                         {formatDateTime(t.createdAt)}
+                        <BackdatedBadge txn={t} />
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
                           {typeIcon(t.type)}
-                          <StatusBadge status={t.type}>{t.type}</StatusBadge>
+                          <StatusBadge status={t.type}>{ledgerWord(t)}</StatusBadge>
                         </div>
                       </td>
-                      {isKit && (
+                      {isKit && hcols.show('piece') && (
                         <td className={`px-4 py-3 ${t.componentId ? 'text-slate-600' : 'font-medium'}`}>
                           {t.componentId && t.parentTxnId && <span className="mr-1 text-slate-300">↳</span>}
                           {pieceLabel(t)}
@@ -686,20 +783,59 @@ export default function ItemDetail() {
                           </>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{t.recipient || '—'}</td>
-                      <td className="px-4 py-3 text-slate-600">{t.department || '—'}</td>
-                      <td className="px-4 py-3 capitalize">{t.source?.replace('_', ' ')}</td>
-                      <td className="px-4 py-3 text-slate-500">
-                        {t.vendor && <span>Vendor: {t.vendor}</span>}
-                        {evt && <span>Event: {evt.name}</span>}
-                        {t.notes && (
-                          <span className={t.vendor || evt ? 'block text-xs' : ''}>{t.notes}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-slate-500">{t.performedBy}</td>
+                      {hcols.show('recipient') && (
+                        <td className="px-4 py-3 text-slate-600">{t.recipient || '—'}</td>
+                      )}
+                      {hcols.show('dept') && (
+                        <td className="px-4 py-3 text-slate-600">{t.department || '—'}</td>
+                      )}
+                      {hcols.show('source') && (
+                        <td className="px-4 py-3">
+                          {isMovable(t) ? (
+                            (() => {
+                              const pl = placeOf(t, events)
+                              return (
+                                <span
+                                  className={`inline-flex max-w-[14rem] items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+                                    pl.kind === 'event' ? 'bg-violet-100 text-violet-800' : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  <span className="truncate">{pl.kind === 'event' ? pl.label : 'Site'}</span>
+                                  {pl.period && <span className="shrink-0 opacity-70">· {pl.period}</span>}
+                                </span>
+                              )
+                            })()
+                          ) : (
+                            <span className="capitalize">{t.source?.replace('_', ' ')}</span>
+                          )}
+                        </td>
+                      )}
+                      {hcols.show('details') && (
+                        <td className="px-4 py-3 text-slate-500">
+                          {t.vendor && <span>Vendor: {t.vendor}</span>}
+                          {evt && <span>Event: {evt.name}</span>}
+                          {t.notes && (
+                            <span className={t.vendor || evt ? 'block text-xs' : ''}>{t.notes}</span>
+                          )}
+                        </td>
+                      )}
+                      {hcols.show('by') && (
+                        <td className="px-4 py-3 text-slate-500">{t.performedBy}</td>
+                      )}
                       {isAdmin && (
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1">
+                            {isMovable(t) && (
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-700 hover:bg-primary-50"
+                                title="Change whether this was for the site or an event"
+                                disabled={busy}
+                                onClick={() => setMoveLines([t])}
+                              >
+                                <ArrowRightLeft className="h-3.5 w-3.5" /> Move
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
@@ -740,27 +876,27 @@ export default function ItemDetail() {
       </div>
       <IssueHoldModal open={canManageHold && holdOpen} onClose={() => setHoldOpen(false)} item={item} />
       <ItemFormModal open={isAdmin && editOpen} onClose={() => setEditOpen(false)} item={item} />
+      {isAdmin && moveLines && (
+        <MoveToPlaceModal
+          lines={moveLines}
+          events={events}
+          onClose={() => setMoveLines(null)}
+          onMoved={() => {
+            setSelected(new Set())
+            setReloadTick((n) => n + 1)
+          }}
+        />
+      )}
       {isAdmin && editTxn && (
         <EditTransactionModal
           txn={editTxn}
           item={item}
           events={events}
           departments={departments}
+          onMove={(t) => { setEditTxn(null); setMoveLines([t]) }}
           onClose={() => setEditTxn(null)}
           onSaved={() => {
-            // Reload the current history page so edited labels show immediately
-            setHistoryLoading(true)
-            api
-              .getTransactions({
-                itemId: id,
-                withTotal: 1,
-                ...(isKit && pieceFilter !== 'all' ? { piece: pieceFilter } : {}),
-                limit: HISTORY_PAGE_SIZE,
-                offset: (historyPage - 1) * HISTORY_PAGE_SIZE,
-              })
-              .then((res) => setHistory({ rows: res.transactions || [], total: res.total || 0 }))
-              .catch(() => {})
-              .finally(() => setHistoryLoading(false))
+            setReloadTick((n) => n + 1) // re-read the visible history page so edits show at once
             toast.success('Details updated.')
           }}
         />

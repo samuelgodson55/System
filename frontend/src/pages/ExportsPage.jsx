@@ -20,6 +20,7 @@ const SELECTS = {
   status: { label: 'Status', options: [['', 'All'], ['upcoming', 'Upcoming'], ['active', 'Active'], ['completed', 'Completed']] },
   itemType: { label: 'Item type', options: [['', 'All'], ['consumable', 'Consumable'], ['reusable', 'Reusable'], ['kit', 'Kit']] },
   faultStatus: { label: 'Status', options: [['all', 'All'], ['open', 'Open'], ['resolved', 'Resolved']] },
+  kind: { label: 'Type', options: [['', 'Faults, missing & unaccounted'], ['fault', 'Faults'], ['missing', 'Missing'], ['unaccounted', 'Unaccounted']] },
   usability: { label: 'Can be issued?', options: [['', 'All'], ['usable', 'Usable with fault'], ['unusable', 'Out of service']] },
   outType: {
     label: 'Show',
@@ -68,7 +69,7 @@ function Range({ value, onChange, label }) {
 
 function DatasetCard({ ds }) {
   const { categories } = useInventory()
-  const [f, setF] = useState({ from: '', to: '', type: '', status: '', itemType: '', outType: 'expected', category: '', search: '', faultStatus: 'all', usability: '', department: '' })
+  const [f, setF] = useState({ from: '', to: '', type: '', status: '', itemType: '', outType: 'expected', category: '', search: '', faultStatus: 'all', kind: '', usability: '', department: '' })
   const set = (patch) => setF((p) => ({ ...p, ...patch }))
   const params = {
     from: f.from, to: f.to,
@@ -77,6 +78,7 @@ function DatasetCard({ ds }) {
     itemType: ds.filters.includes('itemType') ? f.itemType : '',
     outType: ds.filters.includes('outType') ? f.outType : '',
     faultStatus: ds.filters.includes('faultStatus') ? f.faultStatus : '',
+    kind: ds.filters.includes('kind') ? f.kind : '',
     usability: ds.filters.includes('usability') ? f.usability : '',
     category: ds.filters.includes('category') ? f.category : '',
     search: ds.filters.includes('search') ? f.search.trim() : '',

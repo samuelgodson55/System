@@ -1,3 +1,5 @@
+import ColumnPicker from '../components/ColumnPicker'
+import { useColumnChoice } from '../hooks/useColumnChoice'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ClipboardCheck, Plus, EyeOff } from 'lucide-react'
@@ -9,7 +11,18 @@ import Field from '../components/Field'
 import EmptyState from '../components/EmptyState'
 import { STATUS_LABEL, STATUS_STYLE, dayLabel, defaultCountDate, todayLocal } from '../utils/stockCount'
 
+const COLUMNS = [
+  { key: 'count', label: 'Count', locked: true },
+  { key: 'date', label: 'Date' },
+  { key: 'status', label: 'Status' },
+  { key: 'items', label: 'Items counted' },
+  { key: 'diff', label: 'Differences' },
+  { key: 'adjusted', label: 'Adjusted' },
+  { key: 'by', label: 'By' },
+]
+
 export default function StockCountsPage() {
+  const cols = useColumnChoice('stock_counts', COLUMNS)
   const { canManage: canApprove, canOperateStock } = usePermissions()
   const navigate = useNavigate()
   const { categories = [] } = useInventory() || {}
@@ -52,11 +65,14 @@ export default function StockCountsPage() {
             the adjustments. Stock out on issue is not part of the count.
           </p>
         </div>
-        {!active && canOperateStock && (
-          <button className="btn-primary" onClick={() => { setFormError(''); setOpen(true) }}>
-            <Plus className="h-4 w-4" /> Start a count
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ColumnPicker columns={COLUMNS} visible={cols.visible} onChange={cols.setVisible} onReset={cols.reset} onSelectAll={cols.selectAll} />
+          {!active && canOperateStock && (
+            <button className="btn-primary" onClick={() => { setFormError(''); setOpen(true) }}>
+              <Plus className="h-4 w-4" /> Start a count
+            </button>
+          )}
+        </div>
       </div>
 
       {error && <div role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
@@ -81,12 +97,24 @@ export default function StockCountsPage() {
               <thead>
                 <tr>
                   <th className="text-left">Count</th>
-                  <th className="text-left">Date</th>
-                  <th className="text-left">Status</th>
-                  <th className="text-right">Items</th>
-                  <th className="text-right">Differences</th>
-                  <th className="text-right">Adjusted</th>
-                  <th className="text-left">By</th>
+                  {cols.show('date') && (
+                    <th className="text-left">Date</th>
+                  )}
+                  {cols.show('status') && (
+                    <th className="text-left">Status</th>
+                  )}
+                  {cols.show('items') && (
+                    <th className="text-right">Items</th>
+                  )}
+                  {cols.show('diff') && (
+                    <th className="text-right">Differences</th>
+                  )}
+                  {cols.show('adjusted') && (
+                    <th className="text-right">Adjusted</th>
+                  )}
+                  {cols.show('by') && (
+                    <th className="text-left">By</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -96,12 +124,24 @@ export default function StockCountsPage() {
                       <Link to={`/stock-count/${c.id}`} className="font-medium text-primary-700 hover:underline">{c.name}</Link>
                       {c.category && <span className="ml-2 text-xs text-slate-500">{c.category} only</span>}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">{dayLabel(c.countDate)}</td>
-                    <td className="px-4 py-3"><span className={`badge ${STATUS_STYLE[c.status]}`}>{STATUS_LABEL[c.status]}</span></td>
-                    <td className="px-4 py-3 text-right tabular-nums">{c.countedLines}/{c.totalLines}</td>
-                    <td className="px-4 py-3 text-right tabular-nums">{c.varianceLines ?? <span className="text-slate-400" title="Hidden while a blind count is in progress">–</span>}</td>
-                    <td className="px-4 py-3 text-right tabular-nums">{c.status === 'closed' ? c.adjustedLines : ''}</td>
-                    <td className="px-4 py-3 text-slate-600">{c.closedBy || c.submittedBy || c.startedBy}</td>
+                    {cols.show('date') && (
+                      <td className="whitespace-nowrap px-4 py-3">{dayLabel(c.countDate)}</td>
+                    )}
+                    {cols.show('status') && (
+                      <td className="px-4 py-3"><span className={`badge ${STATUS_STYLE[c.status]}`}>{STATUS_LABEL[c.status]}</span></td>
+                    )}
+                    {cols.show('items') && (
+                      <td className="px-4 py-3 text-right tabular-nums">{c.countedLines}/{c.totalLines}</td>
+                    )}
+                    {cols.show('diff') && (
+                      <td className="px-4 py-3 text-right tabular-nums">{c.varianceLines ?? <span className="text-slate-400" title="Hidden while a blind count is in progress">–</span>}</td>
+                    )}
+                    {cols.show('adjusted') && (
+                      <td className="px-4 py-3 text-right tabular-nums">{c.status === 'closed' ? c.adjustedLines : ''}</td>
+                    )}
+                    {cols.show('by') && (
+                      <td className="px-4 py-3 text-slate-600">{c.closedBy || c.submittedBy || c.startedBy}</td>
+                    )}
                   </tr>
                 ))}
               </tbody>

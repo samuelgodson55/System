@@ -1,3 +1,5 @@
+import ColumnPicker from '../components/ColumnPicker'
+import { useColumnChoice } from '../hooks/useColumnChoice'
 import { useCallback, useEffect, useState } from 'react'
 import { Plus, Pencil, KeyRound, Trash2, Users, Copy, CheckCircle2, ShieldCheck, AlertTriangle } from 'lucide-react'
 import { api } from '../utils/api'
@@ -73,7 +75,18 @@ function TempPasswordModal({ info, onClose }) {
   )
 }
 
+const COLUMNS = [
+  { key: 'name', label: 'Name', locked: true },
+  { key: 'username', label: 'Username' },
+  { key: 'role', label: 'Role' },
+  { key: 'site', label: 'Site' },
+  { key: 'status', label: 'Status' },
+  { key: 'created', label: 'Created' },
+  { key: 'actions', label: 'Actions', locked: true },
+]
+
 export default function UsersPage() {
+  const cols = useColumnChoice('users', COLUMNS)
   const { user: me } = useAuth()
   const { sites, activeSiteId } = useSite()
   const [users, setUsers] = useState([])
@@ -213,9 +226,12 @@ export default function UsersPage() {
           <h1 className="page-title">Users</h1>
           <p className="page-subtitle">Create accounts, assign roles and reset passwords.</p>
         </div>
-        <button className="btn-primary" onClick={() => open('create')}>
-          <Plus className="h-4 w-4" /> Add user
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ColumnPicker columns={COLUMNS} visible={cols.visible} onChange={cols.setVisible} onReset={cols.reset} onSelectAll={cols.selectAll} />
+          <button className="btn-primary" onClick={() => open('create')}>
+            <Plus className="h-4 w-4" /> Add user
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -234,11 +250,21 @@ export default function UsersPage() {
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">Name</th>
-                  <th className="px-4 py-3 font-medium">Username</th>
-                  <th className="px-4 py-3 font-medium">Role</th>
-                  <th className="px-4 py-3 font-medium">Site</th>
-                  <th className="px-4 py-3 font-medium">Status</th>
-                  <th className="px-4 py-3 font-medium">Created</th>
+                  {cols.show('username') && (
+                    <th className="px-4 py-3 font-medium">Username</th>
+                  )}
+                  {cols.show('role') && (
+                    <th className="px-4 py-3 font-medium">Role</th>
+                  )}
+                  {cols.show('site') && (
+                    <th className="px-4 py-3 font-medium">Site</th>
+                  )}
+                  {cols.show('status') && (
+                    <th className="px-4 py-3 font-medium">Status</th>
+                  )}
+                  {cols.show('created') && (
+                    <th className="px-4 py-3 font-medium">Created</th>
+                  )}
                   <th className="px-4 py-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -250,22 +276,32 @@ export default function UsersPage() {
                       <td className="px-4 py-3 font-medium">
                         {u.name} {isMe && <span className="ml-1 text-xs font-normal text-slate-400">(you)</span>}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600">{u.username}</td>
-                      <td className="px-4 py-3">
-                        <StatusBadge status={u.role === 'admin' ? 'active' : 'upcoming'}>
-                          <span className="inline-flex items-center gap-1 capitalize">
-                            {u.role === 'admin' && <ShieldCheck className="h-3 w-3" />}
-                            {u.role}
-                          </span>
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
-                        {u.role === 'admin' || u.role === 'manager' ? <span className="text-slate-400">All sites</span> : u.siteName || <span className="text-red-600">Not assigned</span>}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">
-                        {u.mustChangePassword ? 'Must set a new password' : 'Active'}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">{formatDate(u.createdAt)}</td>
+                      {cols.show('username') && (
+                        <td className="px-4 py-3 font-mono text-xs text-slate-600">{u.username}</td>
+                      )}
+                      {cols.show('role') && (
+                        <td className="px-4 py-3">
+                          <StatusBadge status={u.role === 'admin' ? 'active' : 'upcoming'}>
+                            <span className="inline-flex items-center gap-1 capitalize">
+                              {u.role === 'admin' && <ShieldCheck className="h-3 w-3" />}
+                              {u.role}
+                            </span>
+                          </StatusBadge>
+                        </td>
+                      )}
+                      {cols.show('site') && (
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          {u.role === 'admin' || u.role === 'manager' ? <span className="text-slate-400">All sites</span> : u.siteName || <span className="text-red-600">Not assigned</span>}
+                        </td>
+                      )}
+                      {cols.show('status') && (
+                        <td className="px-4 py-3 text-xs text-slate-500">
+                          {u.mustChangePassword ? 'Must set a new password' : 'Active'}
+                        </td>
+                      )}
+                      {cols.show('created') && (
+                        <td className="px-4 py-3 text-xs text-slate-500">{formatDate(u.createdAt)}</td>
+                      )}
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1">
                           <button

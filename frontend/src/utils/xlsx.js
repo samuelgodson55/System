@@ -8,6 +8,9 @@
  *   print (optional, off by default so existing files are unchanged): { header?, footer? } fits the sheet to one A4 page wide,
  *   repeats the header row on every printed page and adds a page header / footer (use && for a literal &; page numbers are added to the footer).
  *
+ *   validations (optional): [{ ref: 'D2:D1001', list: ['a', 'b'] | 'Lists!$A$2:$A$20', warn?: true, title?, message? }] adds drop-down lists
+ *   textColumns (optional): [0, 3] formats those columns as Text, so Excel keeps "0012" instead of turning it into 12.
+ *
  * Each sheet row is { cells: [...], style?: 'header' | 'body' | 'group' | 'child' | 'label' | 'title' | 'muted' }.
  * A cell is a string, a finite number, null/undefined (empty) or { v, style }.
  * Numbers are stored as real numbers (Excel can sum / sort them); everything else is stored as text,
@@ -184,6 +187,8 @@ export function safeSheetName(name, fallback = 'Sheet1') {
 // ---------------------------------------------------------------------------------------
 
 const STYLE = { default: 0, header: 1, body: 2, bodyNum: 3, group: 4, groupNum: 5, child: 6, childNum: 7, label: 8, title: 9, muted: 10, value: 11 }
+// Appended after every other style so no existing index moves: a column whose cells are formatted as Text (number format 49).
+const TEXT_COLUMN_XF = 28
 
 // Highlight colours (appended after the original styles, so every existing style index is unchanged).
 // 'good' | 'warn' | 'bad' | 'info' = a coloured cell (bold); 'row-good' ... = a coloured row (regular weight).
@@ -229,7 +234,7 @@ ${toneFills}
 <border><left style="thin"><color rgb="FFDDDDDD"/></left><right style="thin"><color rgb="FFDDDDDD"/></right><top style="thin"><color rgb="FFDDDDDD"/></top><bottom style="thin"><color rgb="FFDDDDDD"/></bottom><diagonal/></border>
 </borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="28">
+<cellXfs count="29">
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
@@ -243,6 +248,7 @@ ${toneFills}
 <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" vertical="top" wrapText="1"/></xf>
 ${toneXfs}
+<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`
@@ -315,6 +321,39 @@ function autoWidths(rows, colCount, { min = 8, max = 60 } = {}) {
 /** Text for an Excel page header / footer: an ampersand starts a code there, so a literal one is doubled; kept short. */
 const hfText = (v) => cleanXml(v ?? '').replace(/[\r\n]+/g, ' ').replace(/&/g, '&&').slice(0, 120)
 
+/**
+ * <dataValidations> for drop-down lists. `list` is an array of choices (written inline; Excel allows ~255 characters in
+ * all) or a range such as 'Lists!$A$2:$A$30'. `warn` lets people type something else after a warning instead of blocking it.
+ */
+function validationsXml(list) {
+  if (!Array.isArray(list) || !list.length) return ''
+  const items = list
+    .map((v) => {
+      if (!v || !v.ref || !v.list) return ''
+      let formula
+      if (Array.isArray(v.list)) {
+        const joined = v.list.map((x) => cleanXml(x).replace(/[",]/g, ' ').trim()).filter(Boolean).join(',')
+        if (!joined || joined.length > 250) return '' // too long for an inline list: skip it rather than corrupt the file
+        formula = `"${joined}"`
+      } else {
+        formula = String(v.list)
+      }
+      const attrs = [
+        'type="list"',
+        v.warn ? 'errorStyle="warning"' : '',
+        'allowBlank="1"',
+        'showInputMessage="1"',
+        'showErrorMessage="1"',
+        v.title ? `errorTitle="${esc(String(v.title).slice(0, 32))}"` : '',
+        v.message ? `error="${esc(String(v.message).slice(0, 255))}"` : '',
+        `sqref="${esc(v.ref)}"`,
+      ].filter(Boolean)
+      return `<dataValidation ${attrs.join(' ')}><formula1>${esc(formula)}</formula1></dataValidation>`
+    })
+    .filter(Boolean)
+  return items.length ? `<dataValidations count="${items.length}">${items.join('')}</dataValidations>` : ''
+}
+
 function sheetXml(sheet) {
   const rows = sheet.rows || []
   const colCount = rows.reduce((n, r) => Math.max(n, r.cells.length), 0) || 1
@@ -331,7 +370,14 @@ function sheetXml(sheet) {
   }
   out.push('</sheetView></sheetViews>')
   out.push('<sheetFormatPr defaultRowHeight="15"/>')
-  out.push('<cols>' + widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.round(w * 100) / 100}" customWidth="1"/>`).join('') + '</cols>')
+  const textCols = new Set(Array.isArray(sheet.textColumns) ? sheet.textColumns : [])
+  out.push(
+    '<cols>' +
+      widths
+        .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.round(w * 100) / 100}" customWidth="1"${textCols.has(i) ? ` style="${TEXT_COLUMN_XF}"` : ''}/>`)
+        .join('') +
+      '</cols>'
+  )
 
   out.push('<sheetData>')
   rows.forEach((row, ri) => {
@@ -344,6 +390,8 @@ function sheetXml(sheet) {
   if (sheet.autoFilter && headerRowIdx >= 0 && rows.length > headerRowIdx + 1) {
     out.push(`<autoFilter ref="A${headerRowIdx + 1}:${columnName(colCount - 1)}${rows.length}"/>`)
   }
+  const validations = validationsXml(sheet.validations)
+  if (validations) out.push(validations)
   out.push('<pageMargins left="0.5" right="0.5" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>')
   if (sheet.print) {
     // A4 (paperSize 9), landscape, one page wide however many pages tall

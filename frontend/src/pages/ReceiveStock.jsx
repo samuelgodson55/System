@@ -12,6 +12,8 @@ import { hasComponents } from '../utils/kits'
 import ReceiptHistory from '../components/ReceiptHistory'
 import BulkStockForm from '../components/bulk/BulkStockForm'
 import Field from '../components/Field'
+import BackdateField from '../components/BackdateField'
+import { occurredFields, momentError } from '../utils/occurredAt'
 import DepartmentReceiptFields, { EMPTY_PARTS, useDepartmentNames } from '../components/DepartmentReceiptFields'
 import { useRecipients } from '../hooks/useRecipients'
 import { isTrackedCategory } from '../utils/replacedParts'
@@ -40,6 +42,7 @@ export default function ReceiveStock() {
   const [search, setSearch] = useState('')
   const [selectedItem, setSelectedItem] = useState(null)
   const [form, setForm] = useState({ ...EMPTY_FORM, source: startSource })
+  const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const { recipients } = useRecipients()
   const knownDepartments = recipients.map((r) => r.department).filter(Boolean)
   const departmentNames = useDepartmentNames(knownDepartments, form.source === 'department')
@@ -124,6 +127,7 @@ export default function ReceiveStock() {
     e.preventDefault()
     setFormError('')
     if (!selectedItem || submitting) return
+    if (momentError(when)) return setFormError(momentError(when))
     const problems = validate()
     if (Object.keys(problems).length) return fail(problems)
     clear()
@@ -145,6 +149,7 @@ export default function ReceiveStock() {
           source: form.source,
           vendor: form.source === 'vendor' ? form.vendor : undefined,
           notes: form.notes,
+          ...occurredFields(when),
         })
       } catch (err) {
         setFormError(err.message || 'Failed to save')
@@ -192,6 +197,7 @@ export default function ReceiveStock() {
         ? { department: sent.form.department, equipment: sent.form.equipment, reference: sent.form.reference, handedBy: sent.form.handedBy }
         : {}),
       notes: sent.form.notes,
+      ...occurredFields(when),
       performedBy: user?.name || 'Unknown',
     })
       .then((saved) => {
@@ -483,6 +489,8 @@ export default function ReceiveStock() {
               }
             />
           )}
+
+          <BackdateField value={when} onChange={setWhen} />
 
           <div>
             <label className="mb-1 block text-sm font-medium">Notes</label>

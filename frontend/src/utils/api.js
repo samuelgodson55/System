@@ -42,7 +42,7 @@ const siteHeader = () => {
 // Backups, restores and exports legitimately take minutes, so they get a longer allowance.
 const DEFAULT_TIMEOUT_MS = 60_000
 const LONG_TIMEOUT_MS = 5 * 60_000
-const isLongPath = (path) => path.startsWith('/backups') || path.startsWith('/exports')
+const isLongPath = (path) => path.startsWith('/backups') || path.startsWith('/exports') || path.startsWith('/stock-import')
 
 async function request(path, options = {}) {
   const headers = {
@@ -151,6 +151,8 @@ export const api = {
   // Editable categories (name, item count); rename moves the items with it
   getCategoryList: () => request('/categories'),
   createCategory: (name) => request('/categories', { method: 'POST', body: JSON.stringify({ name }) }),
+  getDuplicateCategories: () => request('/categories/duplicates'),
+  mergeCategories: (data) => request('/categories/merge', { method: 'POST', body: JSON.stringify(data) }),
   renameCategory: (id, name, merge = false) =>
     request(`/categories/${id}`, { method: 'PUT', body: JSON.stringify({ name, merge }) }),
   deleteCategory: (id) => request(`/categories/${id}`, { method: 'DELETE' }),
@@ -179,9 +181,10 @@ export const api = {
   getRecipientUsage: (id) => request(`/recipients/${id}/usage`),
   getRecipientConflicts: () => request('/recipients/conflicts'),
   getDepartments: () => request('/recipients/departments'),
+  getDepartmentsWithDuplicates: () => request('/recipients/departments?duplicates=1'), // { departments, duplicates }
+  mergeDepartments: (data) => request('/recipients/departments/merge', { method: 'POST', body: JSON.stringify(data) }),
   renameDepartment: (data) => request('/recipients/departments/rename', { method: 'POST', body: JSON.stringify(data) }),
-  getPeople: () => request('/recipients/people'),
-  getDuplicatePeople: () => request('/recipients/duplicates'),
+  getPeopleWithDuplicates: () => request('/recipients/people?duplicates=1'), // { people, duplicates }
   mergePeople: (data) => request('/recipients/merge', { method: 'POST', body: JSON.stringify(data) }),
   updateRecipient: (id, data) => request(`/recipients/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   getItem: (id) => request(`/items/${id}`),
@@ -253,11 +256,18 @@ export const api = {
     request('/transactions/bulk-issue', { method: 'POST', body: JSON.stringify(data) }),
   bulkReceive: (data) =>
     request('/transactions/bulk-receive', { method: 'POST', body: JSON.stringify(data) }),
+  // Bulk stock import from a spreadsheet: { rows, mode, dryRun?, requestId?, fileName? }. dryRun checks only (nothing is saved).
+  importStock: (data) => request('/stock-import', { method: 'POST', body: JSON.stringify(data) }),
   createTransaction: (data) =>
     request('/transactions', { method: 'POST', body: JSON.stringify(data) }),
   /** Admin: edit descriptive fields on a ledger line (quantity / stock unchanged). */
   updateTransaction: (id, data) =>
     request(`/transactions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  /** Admin: move issued / returned lines between the site and an event (stock untouched). { ids, to } or { changes } */
+  reassignTransactions: (data) =>
+    request('/transactions/reassign', { method: 'POST', body: JSON.stringify(data) }),
+  /** Admin: the other lines that were saved together with this one (same bulk issue). */
+  getTransactionBatch: (id) => request(`/transactions/${id}/batch`),
   /** Admin: delete a ledger line and reverse its effect on stock. */
   deleteTransaction: (id) => request(`/transactions/${id}`, { method: 'DELETE' }),
   // "Undo" on the notice after a save: takes back the ledger lines that save wrote (see services/undo.js)
@@ -344,7 +354,7 @@ export const api = {
   reportFault: (data) => request('/faults', { method: 'POST', body: JSON.stringify(data) }),
   updateFault: (id, data) => request(`/faults/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   resolveFault: (id, data) => request(`/faults/${id}/resolve`, { method: 'POST', body: JSON.stringify(data) }),
-  reopenFault: (id) => request(`/faults/${id}/reopen`, { method: 'POST' }),
+  reopenFault: (id, data = {}) => request(`/faults/${id}/reopen`, { method: 'POST', body: JSON.stringify(data) }),
   deleteFault: (id) => request(`/faults/${id}`, { method: 'DELETE' }),
 
   // Exports (server-built, streamed)

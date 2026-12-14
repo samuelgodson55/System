@@ -73,17 +73,17 @@ export const TOUR_STEPS = [
   {
     id: 'checks',
     icon: 'ClipboardCheck',
-    title: 'Stock Count & Faulty Items',
+    title: 'Stock Count, Faults & Missing Items',
     body: 'Keep the records honest.',
     points: [
       'Stock Count: count the shelf (blind by default), press Enter for the next item, then submit for review.',
-      'Faulty Items: report anything broken so nobody issues it by mistake. The number in the menu is how many are open.',
+      'Faults & Missing: report anything broken, missing or unaccounted for, so nobody issues it by mistake. When it is found or replaced, mark it returned. The number in the menu is how many are open.',
     ],
     byRole: {
       manager: {
         points: [
           'Stock Count: staff count the shelf and submit it. You review each difference, set a reason, and approve or send it back.',
-          'Faulty Items: report anything broken so nobody issues it by mistake. The number in the menu is how many are open.',
+          'Faults & Missing: report anything broken, missing or unaccounted for, so nobody issues it by mistake. When it is found or replaced, mark it returned. The number in the menu is how many are open.',
         ],
       },
     },

@@ -147,7 +147,7 @@ const SERVER_RULES = {
     },
   },
   faults: {
-    legend: { bad: 'Open fault / out of service', warn: 'Open, usable with a workaround', good: 'Resolved' },
+    legend: { bad: 'Open fault / out of service / missing', warn: 'Open, usable with a workaround', good: 'Resolved / returned' },
     rule: (c) => (row) => {
       const open = String(row[c.status] ?? '').toLowerCase() === 'open'
       const cells = {}

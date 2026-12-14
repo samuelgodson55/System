@@ -139,7 +139,10 @@ main table > tbody > tr:hover { background-color: rgb(248 250 252 / 0.8); }
 
 /* The app shell fills the VISIBLE screen. 100vh on a phone includes the area behind the browser's address
    bar, which pushed the bottom of every page off screen; dvh follows the bar as it shows and hides. */
-.app-shell { height: 100vh; height: 100dvh; }
+/* --kb is the height of the on-screen keyboard (0 without one; set in utils/keyboardInset.js). The shell shrinks to the part
+   of the screen still visible, and the quick-links bar steps aside while typing, so nothing pinned to the bottom is hidden. */
+.app-shell { height: 100vh; height: calc(100dvh - var(--kb, 0px)); }
+.kb-open .quick-links { display: none; }
 
 /* Notches / rounded corners / the home-indicator bar (only has an effect with viewport-fit=cover) */
 .safe-bottom { padding-bottom: max(1rem, env(safe-area-inset-bottom)); }

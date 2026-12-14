@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom'
 import { useUrlParams, toPage, oneOf } from '../hooks/useUrlParams'
 import {
   Plus, Package, Pencil, Trash2, ChevronRight, ChevronDown,
-  ArrowUpFromLine, ChevronsUpDown, Tags, AlertTriangle, Lock, LockOpen,
+  ArrowUpFromLine, ChevronsUpDown, Tags, AlertTriangle, Lock, LockOpen, Upload,
 } from 'lucide-react'
 import { usePermissions } from '../hooks/usePermissions'
 import { useInventory } from '../context/InventoryContext'
 import SearchBar from '../components/SearchBar'
 import Pagination from '../components/Pagination'
 import ItemFormModal from '../components/ItemFormModal'
+import ImportStockModal from '../components/ImportStockModal'
 import CategoryManagerModal from '../components/CategoryManagerModal'
 import ColumnPicker from '../components/ColumnPicker'
 import StatusBadge from '../components/StatusBadge'
@@ -200,6 +201,7 @@ export default function InventoryList() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState(null)
   const [holdItem, setHoldItem] = useState(null) // item whose issue hold is being changed (admin)
+  const [importing, setImporting] = useState(false) // the bulk stock import dialog
   const [managingCategories, setManagingCategories] = useState(false)
 
   // a category filter that was renamed / merged away would otherwise show an empty list
@@ -420,6 +422,11 @@ export default function InventoryList() {
           />
           <ExportButton title="Export inventory" withRange rangeLabel="Last updated date" onExport={handleExport} />
           {canOperateStock && (
+            <button onClick={() => setImporting(true)} className="btn-secondary" title="Add many items at once from an Excel or CSV file">
+              <Upload className="h-4 w-4" /> Import
+            </button>
+          )}
+          {canOperateStock && (
             <button onClick={openCreate} className="btn-primary">
               <Plus className="h-4 w-4" /> Add Item
             </button>
@@ -634,6 +641,7 @@ export default function InventoryList() {
         }
       />
       <IssueHoldModal open={canManage && !!holdItem} onClose={() => setHoldItem(null)} item={holdItem && (items.find((i) => i.id === holdItem.id) || holdItem)} />
+      <ImportStockModal open={canOperateStock && importing} onClose={() => setImporting(false)} />
       <ItemFormModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
