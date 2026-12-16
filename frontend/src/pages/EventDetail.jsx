@@ -1,5 +1,5 @@
 import { keepShown, keepShownObjects, keyMap } from '../utils/tableColumns'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { RecordNotFound } from '../components/StatusPage'
@@ -30,7 +30,10 @@ import ColumnPicker from '../components/ColumnPicker'
 import { useColumnChoice } from '../hooks/useColumnChoice'
 import { filterBySearch, normaliseQuery, sumIfSameUnit } from '../utils/usageSearch'
 import { PageSkeleton, RowsSkeleton } from '../components/Skeleton'
+import { EVENT_STOCK_ANCHOR } from '../utils/eventLinks'
+import { fetchAllPages, usageLinesAsRows } from '../utils/eventLedger'
 
+const EXPORT_PAGE = 1000 // lines per request when an export reads the whole ledger (the server allows up to 1,000)
 const USAGE_PER_PAGE = 8 // rows of "Stock Used" per page, so the Transaction Log below stays in place
 const LOG_PER_PAGE = 15 // rows of the Transaction Log per page (exports still cover every row)
 
@@ -71,14 +74,16 @@ export default function EventDetail() {
   const { events, items, units, getUnit, loading: inventoryLoading } = useInventory()
   const [usagePage, setUsagePage] = useState(1)
   const [usageSearch, setUsageSearch] = useState('')
-  const [logPage, setLogPage] = useState(1)
+  // The Transaction Log page belongs to ONE event: a different event starts on page 1 without a wasted request
+  const [logNav, setLogNav] = useState({ id, page: 1 })
+  const logPage = logNav.id === id ? logNav.page : 1
+  const setLogPage = (page) => setLogNav({ id, page })
   const logTopRef = useRef(null)
 
   // a different event starts on its first page with a clean search
   useEffect(() => {
     setUsagePage(1)
     setUsageSearch('')
-    setLogPage(1)
   }, [id])
 
   // a new search starts on the first page
@@ -88,27 +93,102 @@ export default function EventDetail() {
 
   const event = events.find((e) => e.id === id)
   usePageTitle(event?.name)
-  const [txns, setTxns] = useState([])
-  const [txnsLoading, setTxnsLoading] = useState(true)
-  const [txnsError, setTxnsError] = useState('')
+
+  // "Stock Used": summed by the database over EVERY ledger line, so it is exact however large the event's history is
+  const [usage, setUsage] = useState({ rows: [], issueEntries: 0, returnEntries: 0 })
+  const [usageLoading, setUsageLoading] = useState(true)
+  const [usageError, setUsageError] = useState('')
   useEffect(() => {
     let live = true
-    // clear the previous event's rows straight away so they never show under the new event
-    setTxns([])
-    setTxnsError('')
-    setTxnsLoading(true)
+    // clear the previous event's figures straight away so they never show under the new event
+    setUsage({ rows: [], issueEntries: 0, returnEntries: 0 })
+    setUsageError('')
+    setUsageLoading(true)
     api
-      .getEventTransactions(id)
-      .then((rows) => live && setTxns(Array.isArray(rows) ? rows : []))
+      .getEventUsage(id)
+      .then((res) => live && setUsage({ rows: res?.rows || [], issueEntries: res?.issueEntries || 0, returnEntries: res?.returnEntries || 0 }))
       .catch((err) => {
         console.error(err)
-        if (live) setTxnsError(err?.message || 'Could not load transactions')
+        if (live) setUsageError(err?.message || 'Could not load the stock used')
       })
-      .finally(() => live && setTxnsLoading(false))
+      .finally(() => live && setUsageLoading(false))
     return () => {
       live = false
     }
   }, [id])
+
+  // "Transaction Log": one page at a time from the server, with the exact total
+  const [log, setLog] = useState({ rows: [], total: 0, id: null })
+  const [logLoading, setLogLoading] = useState(true)
+  const [logError, setLogError] = useState('')
+  useEffect(() => {
+    let live = true
+    setLogError('')
+    setLogLoading(true)
+    api
+      .getEventTransactionsPage(id, { limit: LOG_PER_PAGE, offset: (logPage - 1) * LOG_PER_PAGE })
+      .then((res) => {
+        if (!live) return
+        const total = Number(res?.total) || 0
+        const pages = Math.max(1, Math.ceil(total / LOG_PER_PAGE))
+        // lines can disappear (undo / delete): step back rather than show an empty page
+        if (logPage > pages) return setLogNav({ id, page: pages })
+        setLog({ rows: res?.transactions || [], total, id })
+      })
+      .catch((err) => {
+        console.error(err)
+        if (live) setLogError(err?.message || 'Could not load transactions')
+      })
+      .finally(() => live && setLogLoading(false))
+    return () => {
+      live = false
+    }
+  }, [id, logPage])
+  // rows of a previously shown event are never displayed under this one
+  const logRows = log.id === id ? log.rows : []
+  const logTotal = log.id === id ? log.total : 0
+
+  // Looked up by id once per list, instead of scanning every item for each row on screen
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
+
+  // One row per item (or kit piece): sets and single pieces are counted separately, and the per-piece lines that a
+  // whole-kit issue writes are already left out by the server, so nothing is counted twice.
+  // `usage.rows` carries the server's grouped totals; they are worded here in the units they were recorded in.
+  const usageRows = useMemo(
+    () =>
+      usage.rows.map((data) => {
+        const item = itemsById.get(data.itemId)
+        const kit = item?.itemType === 'kit'
+        const unitLabel = kit ? (data.componentId ? 'pcs' : 'sets') : baseAbbr(item, units)
+        const opts = { kit, unitLabel }
+        const lines = usageLinesAsRows(data.lines)
+        const issues = lines.filter((t) => t.type === 'issue')
+        const returns = lines.filter((t) => t.type === 'return')
+        const issued = issues.reduce((n, t) => n + t.quantity, 0)
+        const returned = returns.reduce((n, t) => n + t.quantity, 0)
+        const periods = splitUsageByPeriod(lines)
+        return {
+          // what people read: the units the stock was recorded in, with the base unit in brackets
+          issuedText: describeEntered(issues, item, units, opts),
+          returnedText: describeEntered(returns, item, units, opts),
+          netText: describeQty(issued - returned, item, units, opts),
+          periodText: Object.fromEntries(Object.entries(periods).map(([k, v]) => [k, v > 0 ? describeQty(v, item, units, opts) : '–'])),
+          key: `${data.itemId}:${data.componentId || ''}`,
+          componentId: data.componentId,
+          label: txnItemLabel(data, item),
+          unitLabel,
+          item,
+          issued,
+          returned,
+          net: issued - returned,
+          issueEntries: data.issueEntries,
+          returnEntries: data.returnEntries,
+          periods, // net used per period, for the export
+        }
+      }),
+    [usage.rows, itemsById, units]
+  )
+  const { issueEntries, returnEntries } = usage // counts, not quantities: packs, pieces and litres cannot be added into one total
 
   if (!event) {
     if (inventoryLoading) {
@@ -119,45 +199,6 @@ export default function EventDetail() {
     return <RecordNotFound what="Event" listPath="/events" listLabel="Back to events" />
   }
 
-  // Aggregate issued quantities per item (issue - return)
-  // Kits: sets and single pieces are counted separately, and the per-piece lines that a
-  // whole-kit issue writes (parentTxnId) are skipped so nothing is counted twice.
-  const usageMap = {}
-  txns.forEach((t) => {
-    if (t.parentTxnId) return
-    const key = `${t.itemId}:${t.componentId || ''}`
-    if (!usageMap[key]) {
-      usageMap[key] = { itemId: t.itemId, componentName: t.componentName, componentId: t.componentId, issued: 0, returned: 0, txns: [] }
-    }
-    if (t.type === 'issue') usageMap[key].issued += t.quantity
-    if (t.type === 'return') usageMap[key].returned += t.quantity
-    usageMap[key].txns.push(t)
-  })
-
-  const usageRows = Object.entries(usageMap).map(([key, data]) => {
-    const item = items.find((i) => i.id === data.itemId)
-    const kit = item?.itemType === 'kit'
-    const unitLabel = kit ? (data.componentId ? 'pcs' : 'sets') : baseAbbr(item, units)
-    const opts = { kit, unitLabel }
-    const periods = splitUsageByPeriod(data.txns)
-    return {
-      // what people read: the units the stock was recorded in, with the base unit in brackets
-      issuedText: describeEntered(data.txns.filter((t) => t.type === 'issue'), item, units, opts),
-      returnedText: describeEntered(data.txns.filter((t) => t.type === 'return'), item, units, opts),
-      netText: describeQty(data.issued - data.returned, item, units, opts),
-      periodText: Object.fromEntries(Object.entries(periods).map(([k, v]) => [k, v > 0 ? describeQty(v, item, units, opts) : '–'])),
-      key,
-      label: txnItemLabel(data, item),
-      unitLabel,
-      item,
-      issued: data.issued,
-      returned: data.returned,
-      net: data.issued - data.returned,
-      periods, // net used per period, for the export
-      txns: data.txns,
-    }
-  })
-
   // ---- "Stock Used for this Event": paging + export (always covers every row, not just the current page) ----
   const usageType = (r) => (r.componentId ? 'piece' : r.item?.itemType || 'consumable')
   const usageQuery = normaliseQuery(usageSearch)
@@ -166,19 +207,15 @@ export default function EventDetail() {
   const usagePages = Math.max(1, Math.ceil(shownUsage.length / USAGE_PER_PAGE))
   const currentUsagePage = Math.min(usagePage, usagePages) // stays valid if the list shrinks
   const pagedUsage = shownUsage.slice((currentUsagePage - 1) * USAGE_PER_PAGE, currentUsagePage * USAGE_PER_PAGE)
-  // ---- Transaction Log paging (display only; exports below use the full `txns` list) ----
-  const logPages = Math.max(1, Math.ceil(txns.length / LOG_PER_PAGE))
-  const currentLogPage = Math.min(logPage, logPages) // stays valid if the list shrinks
+  // ---- Transaction Log paging: the server sends one page and the exact total ----
+  const logPages = Math.max(1, Math.ceil(logTotal / LOG_PER_PAGE))
+  const currentLogPage = Math.min(logPage, logPages)
   const logStart = (currentLogPage - 1) * LOG_PER_PAGE
-  const pagedTxns = txns.slice(logStart, logStart + LOG_PER_PAGE)
   const changeLogPage = (p) => {
     setLogPage(p)
     // keep the reader at the top of the log instead of leaving them at the bottom of a shorter page
     logTopRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }
-  // Counts, not quantities: packs, pieces and litres cannot be added into one meaningful total
-  const issueEntries = txns.filter((t) => t.type === 'issue' && !t.parentTxnId).length
-  const returnEntries = txns.filter((t) => t.type === 'return' && !t.parentTxnId).length
   // Combined figures for the rows matching the search (only when they share one unit)
   const matchNet = usageQuery ? sumIfSameUnit(shownUsage, (r) => r.net, (r) => r.unitLabel) : null
   const usageFilters = () => [`Event: ${event.name}`, ...(usageQuery ? [`Search: "${usageQuery}"`] : [])]
@@ -187,8 +224,8 @@ export default function EventDetail() {
       { label: 'Event status', value: event.status },
       { label: 'Event dates', value: eventDatesLabel(event.startDate, event.endDate) },
       { label: 'Items used', value: shownUsage.length },
-      { label: 'Issue entries', value: shownUsage.reduce((n, r) => n + r.txns.filter((t) => t.type === 'issue').length, 0) },
-      { label: 'Return entries', value: shownUsage.reduce((n, r) => n + r.txns.filter((t) => t.type === 'return').length, 0) },
+      { label: 'Issue entries', value: shownUsage.reduce((n, r) => n + r.issueEntries, 0) },
+      { label: 'Return entries', value: shownUsage.reduce((n, r) => n + r.returnEntries, 0) },
       { label: 'Quantities', value: 'As recorded, e.g. 10 pc (0.2083 pk): the base unit total is in brackets' },
     ]
   }
@@ -225,7 +262,7 @@ export default function EventDetail() {
       })), usageKeys(cols), ucols.show)
     return tableWriters[fmt](
       usageData,
-      `event_stock_used_${event.name}`,
+      `event_stock_used_${event.name.replace(/\s+/g, '_')}`,
       {
         prefiltered: true,
         highlights: highlightsForUsage(Object.keys(usageData[0]), usageData.map((r) => Object.values(r))),
@@ -249,7 +286,7 @@ export default function EventDetail() {
       `Stock Used — ${event.name}`,
       usageHeaders,
       usageRowsOut,
-      `event_stock_used_${event.name}`,
+      `event_stock_used_${event.name.replace(/\s+/g, '_')}`,
       { summary: usageSummary(), filters: [...usageFilters(), ...periodFilters(cols)], highlights: highlightsForUsage(usageHeaders, usageRowsOut) }
     )
   }
@@ -257,9 +294,10 @@ export default function EventDetail() {
   const handleUsageExport = (fmt) => (fmt === 'csv' ? handleUsageTable('csv') : handleUsageReport(fmt))
 
   // Excel and CSV share the same rows (as objects); `fmt` picks the writer
-  const handleExportTable = (exportFrom, exportTo, fmt = 'csv') => {
-    const data = keepShownObjects(filterByDateRange(txns, 'createdAt', exportFrom, exportTo).map((t) => {
-      const item = items.find((i) => i.id === t.itemId)
+  const handleExportTable = (allTxns, exportFrom, exportTo, fmt = 'csv') => {
+    const inRange = filterByDateRange(allTxns, 'createdAt', exportFrom, exportTo)
+    const data = keepShownObjects(inRange.map((t) => {
+      const item = itemsById.get(t.itemId)
       const unit = getUnit(t.unitId)
       return {
         Date: formatDateTime(t.createdAt),
@@ -286,19 +324,19 @@ export default function EventDetail() {
       summary: [
         { label: 'Event status', value: event.status },
         { label: 'Event dates', value: eventDatesLabel(event.startDate, event.endDate) },
-        ...transactionsOverview(filterByDateRange(txns, 'createdAt', exportFrom, exportTo)),
+        ...transactionsOverview(inRange),
       ],
       filters: [`Event: ${event.name}`],
     })
   }
 
   // The compact report layout, as a PDF or an Excel sheet
-  const handleExportReport = (exportFrom, exportTo, fmt = 'pdf') => {
-    const list = filterByDateRange(txns, 'createdAt', exportFrom, exportTo)
+  const handleExportReport = (allTxns, exportFrom, exportTo, fmt = 'pdf') => {
+    const list = filterByDateRange(allTxns, 'createdAt', exportFrom, exportTo)
     if (list.length === 0) return 'No transactions in the selected date range.'
     const allHeaders = ['Date', 'Type', 'Item', 'Period', 'Qty', 'Unit', 'Recipient', 'Dept', 'By']
     const allRows = list.map((t) => {
-      const item = items.find((i) => i.id === t.itemId)
+      const item = itemsById.get(t.itemId)
       const unit = getUnit(t.unitId)
       return [
         formatDateTime(t.createdAt),
@@ -314,7 +352,7 @@ export default function EventDetail() {
     })
     const { headers, rows } = keepShown(allHeaders, allRows, LOG_KEYS, lcols.show) // only the columns switched on
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
-    return write(`Event Stock — ${event.name}`, headers, rows, `event_${event.name}`, {
+    return write(`Event Stock — ${event.name}`, headers, rows, `event_${event.name.replace(/\s+/g, '_')}`, {
       fromDate: exportFrom,
       toDate: exportTo,
       highlights: highlightsForTransactionRows(headers, rows),
@@ -327,8 +365,19 @@ export default function EventDetail() {
     })
   }
 
-  const handleExport = (fmt, from, to) =>
-    fmt === 'csv' ? handleExportTable(from, to, 'csv') : handleExportReport(from, to, fmt)
+  // The files cover EVERY ledger line. They are read from the server page by page when the export is confirmed, and only
+  // used once the number of lines received is proven equal to the server's total: if that cannot be proven the export
+  // stops with a message instead of producing a file that quietly leaves lines out.
+  const handleExport = async (fmt, from, to) => {
+    let all
+    try {
+      all = await fetchAllPages((offset, limit) => api.getEventTransactionsPage(id, { limit, offset }), { pageSize: EXPORT_PAGE })
+    } catch (err) {
+      console.error(err)
+      return err?.message || 'Could not read the whole transaction history, so nothing was exported. Please try again.'
+    }
+    return fmt === 'csv' ? handleExportTable(all, from, to, 'csv') : handleExportReport(all, from, to, fmt)
+  }
 
   return (
     <div className="space-y-6">
@@ -361,32 +410,28 @@ export default function EventDetail() {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
         <div className="card p-4">
           <p className="text-xs font-medium uppercase text-slate-400">Items used</p>
-          <p className="mt-1 text-2xl font-bold">{usageRows.length}</p>
+          <p className="mt-1 text-2xl font-bold">{usageLoading || usageError ? '–' : usageRows.length}</p>
         </div>
         <div className="card p-4">
           <p className="text-xs font-medium uppercase text-slate-400">Issue entries</p>
-          <p className="mt-1 text-2xl font-bold">
-            {issueEntries}
-          </p>
+          <p className="mt-1 text-2xl font-bold">{usageLoading || usageError ? '–' : issueEntries}</p>
         </div>
         <div className="card col-span-2 p-4 sm:col-span-1">
           <p className="text-xs font-medium uppercase text-slate-400">Return entries</p>
-          <p className="mt-1 text-2xl font-bold">
-            {returnEntries}
-          </p>
+          <p className="mt-1 text-2xl font-bold">{usageLoading || usageError ? '–' : returnEntries}</p>
         </div>
       </div>
 
-      {/* Stock usage summary */}
-      <div className="card">
+      {/* Stock usage summary (the dashboard's event cards link straight here: /events/:id#stock-used) */}
+      <div className="card scroll-mt-4" id={EVENT_STOCK_ANCHOR}>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <h2 className="font-semibold">Stock Used for this Event</h2>
           <div className="flex flex-wrap items-center gap-2">
             <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={USAGE_COLUMNS} visible={ucols.visible} onChange={ucols.setVisible} onReset={ucols.reset} onSelectAll={ucols.selectAll} />
-            <ExportButton small title="Export stock used" disabled={shownUsage.length === 0} onExport={handleUsageExport} />
+            <ExportButton small title="Export stock used" disabled={usageLoading || !!usageError || shownUsage.length === 0} onExport={handleUsageExport} />
           </div>
         </div>
-        {usageRows.length > 0 && (
+        {!usageLoading && !usageError && usageRows.length > 0 && (
           <div className="space-y-2 border-b border-slate-100 px-5 py-3">
             <SearchBar
               value={usageSearch}
@@ -408,7 +453,11 @@ export default function EventDetail() {
             )}
           </div>
         )}
-        {usageRows.length === 0 ? (
+        {usageLoading ? (
+          <RowsSkeleton rows={4} label="Loading stock used" />
+        ) : usageError ? (
+          <p className="px-5 py-10 text-center text-sm text-red-500" role="alert">{usageError}</p>
+        ) : usageRows.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-slate-400">
             No stock has been issued for this event yet
           </p>
@@ -500,20 +549,20 @@ export default function EventDetail() {
               title="Export event transactions"
               withRange
               rangeLabel="Transaction date"
-              disabled={txns.length === 0}
+              disabled={logLoading || !!logError || logTotal === 0}
               onExport={handleExport}
             />
           </div>
         </div>
 
-        {txnsLoading ? (
+        {logError ? (
+          <p className="px-5 py-10 text-center text-sm text-red-500" role="alert">{logError}</p>
+        ) : logLoading && logRows.length === 0 ? (
           <RowsSkeleton rows={5} label="Loading transactions" />
-        ) : txnsError ? (
-          <p className="px-5 py-10 text-center text-sm text-red-500" role="alert">{txnsError}</p>
-        ) : txns.length === 0 ? (
+        ) : logTotal === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-slate-400">No transactions</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className={`overflow-x-auto ${logLoading ? 'opacity-60' : ''}`} aria-busy={logLoading}>
             <table className="table-stack w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
@@ -542,8 +591,8 @@ export default function EventDetail() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pagedTxns.map((t) => {
-                  const item = items.find((i) => i.id === t.itemId)
+                {logRows.map((t) => {
+                  const item = itemsById.get(t.itemId)
                   const unit = getUnit(t.unitId)
                   return (
                     <tr key={t.id} className="hover:bg-slate-50">
@@ -608,10 +657,10 @@ export default function EventDetail() {
             </table>
           </div>
         )}
-        {!txnsLoading && !txnsError && txns.length > 0 && (
+        {!logError && logTotal > 0 && (
           <div className="space-y-3 px-4 pb-4 pt-3">
             <p className="text-xs text-slate-500" aria-live="polite">
-              Showing {logStart + 1}–{Math.min(logStart + LOG_PER_PAGE, txns.length)} of {txns.length} transactions
+              Showing {logStart + 1}–{Math.min(logStart + LOG_PER_PAGE, logTotal)} of {logTotal.toLocaleString()} transactions
             </p>
             <Pagination page={currentLogPage} totalPages={logPages} onPageChange={changeLogPage} />
           </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Package,
@@ -22,6 +22,7 @@ import { usePermissions } from '../hooks/usePermissions'
 import { useSite } from '../context/SiteContext'
 import { Skeleton } from '../components/Skeleton'
 import SitesOverview from '../components/SitesOverview'
+import { dashboardEvents, eventStockPath, stockStamp } from '../utils/eventLinks'
 
 // rows visible per section on the dashboard
 const PAGE_SIZE = 5
@@ -40,7 +41,9 @@ export default function Dashboard() {
   const [activityPage, setActivityPage] = useState(1)
   const [lowLoading, setLowLoading] = useState(true)
   const [activityLoading, setActivityLoading] = useState(true)
-  const itemsStamp = `${items.length}:${items.reduce((n, i) => n + Number(i.quantity), 0)}`
+  // Re-read the dashboard numbers whenever stock or a reorder level changes (computed once per list, not on every render)
+  const itemsStamp = useMemo(() => stockStamp(items), [items])
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
 
   useEffect(() => {
     let live = true
@@ -100,7 +103,7 @@ export default function Dashboard() {
   const lowPages = Math.max(1, Math.ceil(low.total / PAGE_SIZE))
   const activityPages = Math.max(1, Math.ceil(activity.total / PAGE_SIZE))
 
-  const activeEvents = events.filter((e) => e.status === 'active' || e.status === 'upcoming')
+  const activeEvents = useMemo(() => dashboardEvents(events), [events])
 
   const stats4 = [
     { label: 'Items', hint: 'Different products tracked', value: stats?.totalItems ?? items.length, icon: Package, tone: 'bg-sky-50 text-sky-600', to: '/inventory' },
@@ -229,7 +232,7 @@ export default function Dashboard() {
                 <ActivityRow
                   key={txn.id}
                   txn={txn}
-                  item={items.find((i) => i.id === txn.itemId)}
+                  item={itemsById.get(txn.itemId)}
                   unit={getUnit(txn.unitId)}
                 />
               ))
@@ -256,17 +259,23 @@ export default function Dashboard() {
             <p className="col-span-full py-4 text-center text-sm text-slate-400">No upcoming or active events</p>
           ) : (
             activeEvents.map((evt) => (
-              <div key={evt.id} className="rounded-lg border border-slate-200 p-4 transition hover:border-slate-300">
+              <Link
+                key={evt.id}
+                to={eventStockPath(evt.id)}
+                className="group block rounded-lg border border-slate-200 p-4 transition hover:border-primary-300 hover:bg-slate-50 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+              >
                 <div className="mb-2 flex items-start justify-between">
-                  <Calendar className="h-5 w-5 text-primary-500" />
+                  <Calendar className="h-5 w-5 text-primary-500" aria-hidden="true" />
                   <StatusBadge status={evt.status}>{evt.status}</StatusBadge>
                 </div>
-                <p className="font-medium">{evt.name}</p>
-                <p className="mt-1 text-xs text-slate-500">{evt.location}</p>
+                <p className="font-medium group-hover:text-primary-700">{evt.name}</p>
+                {evt.location && <p className="mt-1 text-xs text-slate-500">{evt.location}</p>}
                 <p className="mt-1 text-xs text-slate-400">
-                  {evt.startDate} → {evt.endDate}
+                  {evt.startDate}
+                  {evt.endDate && evt.endDate !== evt.startDate ? ` → ${evt.endDate}` : ''}
                 </p>
-              </div>
+                <p className="mt-2 text-xs font-medium text-primary-600 group-hover:underline">View stock used →</p>
+              </Link>
             ))
           )}
         </div>

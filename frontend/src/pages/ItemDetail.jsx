@@ -1,4 +1,5 @@
 import { keepShown, keepShownObjects, keyMap } from '../utils/tableColumns'
+import { isLowStock } from '../utils/lowStock'
 import { useEffect, useMemo, useState } from 'react'
 import { ledgerWord } from '../utils/faultKinds'
 import { useParams, Link, useNavigate } from 'react-router-dom'
@@ -42,6 +43,7 @@ import ItemCountAdjustments from '../components/ItemCountAdjustments'
 import FaultBadge from '../components/FaultBadge'
 import Select from '../components/Select'
 import Pagination from '../components/Pagination'
+import SearchBar from '../components/SearchBar'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { RecordNotFound } from '../components/StatusPage'
 import { useConfirm } from '../components/ConfirmProvider'
@@ -482,7 +484,7 @@ export default function ItemDetail() {
               {item.outstanding > 0 ? ` · ${fmtQty(item.outstanding)} ${baseAbbr(item, units)} out with people` : ''}
             </p>
           )}
-          {item.quantity <= item.reorderLevel && (
+          {isLowStock(item) && (
             <StatusBadge status="low">Below reorder level</StatusBadge>
           )}
         </div>
@@ -516,16 +518,15 @@ export default function ItemDetail() {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {item.components.length > KIT_PAGE_SIZE && (
-                <input
-                  type="search"
-                  className="input w-44 py-1 text-xs"
-                  placeholder="Search pieces…"
-                  aria-label="Search pieces in this kit"
+              {/* always there (it used to appear only for kits of more than 10 lines) */}
+              <div className="w-full sm:w-60">
+                <SearchBar
                   value={kitSearch}
-                  onChange={(e) => setKitSearch(e.target.value)}
+                  onChange={setKitSearch}
+                  placeholder="Search pieces in this kit…"
+                  ariaLabel="Search pieces in this kit"
                 />
-              )}
+              </div>
               {!canOperateStock ? null : item.issueHeld ? (
                 <span className="btn-secondary pointer-events-none text-xs opacity-50" aria-disabled="true">
                   <ArrowUpFromLine className="h-3.5 w-3.5" /> Issue
@@ -537,6 +538,13 @@ export default function ItemDetail() {
               )}
             </div>
           </div>
+
+          {kitSearch.trim() && (
+            <p className="border-b border-slate-100 px-5 py-2 text-xs text-slate-500" role="status">
+              {kitLines.length} of {item.components.length} {item.components.length === 1 ? 'piece' : 'pieces'} match
+              “{kitSearch.trim()}”
+            </p>
+          )}
 
           {canOperateStock && item.repackableSets > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-100 bg-amber-50 px-5 py-3 text-sm text-amber-900">

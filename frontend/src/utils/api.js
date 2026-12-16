@@ -201,7 +201,10 @@ export const api = {
   deleteUnit: (id) => request(`/units/${id}`, { method: 'DELETE' }),
 
   getEvents: () => request('/events'),
-  getEventTransactions: (id) => request(`/events/${id}/transactions`),
+  // One page of an event's ledger, newest first: { transactions, total, limit, offset }
+  getEventTransactionsPage: (id, { limit = 15, offset = 0 } = {}) => request(`/events/${id}/transactions${qs({ limit, offset })}`),
+  // What the event used per item, summed by the database over every ledger line (no row cap): { rows, issueEntries, returnEntries }
+  getEventUsage: (id) => request(`/events/${id}/usage`),
   createEvent: (data) => request('/events', { method: 'POST', body: JSON.stringify(data) }),
   updateEvent: (id, data) => request(`/events/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteEvent: (id) => request(`/events/${id}`, { method: 'DELETE' }),

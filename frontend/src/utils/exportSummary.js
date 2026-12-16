@@ -1,3 +1,4 @@
+import { isLowStock } from './lowStock.js'
 /**
  * Headline figures ("Report overview") and filter descriptions for the exports built in the browser.
  * Pure functions: they only read the rows already on screen, so they cannot affect any data.
@@ -11,7 +12,7 @@ export function inventoryOverview(items, { categoryCount } = {}) {
   const list = items || []
   const type = (i) => i.itemType || 'consumable'
   const count = (t) => list.filter((i) => type(i) === t).length
-  const low = list.filter((i) => n(i.quantity) <= n(i.reorderLevel))
+  const low = list.filter(isLowStock)
   const outOfStock = list.filter((i) => n(i.quantity) <= 0)
   const issuedOut = list.filter((i) => n(i.outstanding) > 0)
   const kits = list.filter((i) => type(i) === 'kit')
@@ -85,9 +86,10 @@ export function transactionsOverview(txns, { currentStock } = {}) {
 }
 
 /** Readable description of the filters on the inventory page. */
-export function inventoryFilters({ search, category, type, lowOnly } = {}) {
+export function inventoryFilters({ search, pieceSearch, category, type, lowOnly } = {}) {
   const list = [
     search ? `Search: "${search}"` : null,
+    pieceSearch ? `Kit piece search: "${pieceSearch}"` : null,
     category ? `Category: ${category}` : null,
     type ? `Type: ${type}` : null,
     lowOnly ? 'Low stock only' : null,

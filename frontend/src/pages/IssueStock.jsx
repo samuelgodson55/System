@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '../utils/toast'
+import { isLowStock } from '../utils/lowStock'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowUpFromLine, Wrench, Package, PackageOpen, Info, AlertCircle, Lock } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
@@ -416,7 +417,7 @@ function SingleIssue() {
                   </div>
                   <span
                     className={`shrink-0 text-sm tabular-nums ${
-                      row.item.quantity <= row.item.reorderLevel ? 'text-red-500' : 'text-slate-500'
+                      isLowStock(row.item) ? 'text-red-500' : 'text-slate-500'
                     }`}
                   >
                     {fmtQty(row.item.quantity)} {row.item.itemType === 'kit' ? 'sets' : baseAbbr(row.item, units)}

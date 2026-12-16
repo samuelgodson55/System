@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useUrlParams, toPage, oneOf } from '../hooks/useUrlParams'
 import { Activity } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
@@ -20,6 +20,7 @@ const TYPES = [
 /** Full, server-paginated transaction history (the "View all" of Dashboard → Recent Activity). */
 export default function ActivityPage() {
   const { items, getUnit } = useInventory()
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const [urlState, setUrl] = useUrlParams({ type: '', page: '1' })
   const type = oneOf(urlState.type, ['receive', 'issue', 'return'], '')
   const page = toPage(urlState.page)
@@ -101,7 +102,7 @@ export default function ActivityPage() {
               <ActivityRow
                 key={txn.id}
                 txn={txn}
-                item={items.find((i) => i.id === txn.itemId)}
+                item={itemsById.get(txn.itemId)}
                 unit={getUnit(txn.unitId)}
               />
             ))}

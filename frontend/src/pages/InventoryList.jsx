@@ -29,10 +29,13 @@ import Select from '../components/Select'
 import { useConfirm } from '../components/ConfirmProvider'
 import { toast } from '../utils/toast'
 import { SkeletonTable } from '../components/Skeleton'
-import { matchesAllWords, tokenize } from '../utils/search'
+import { isLowStock } from '../utils/lowStock'
+import { tokenize } from '../utils/search'
+import { buildKitIndex, matchItems } from '../utils/kitSearch'
 
 const PAGE_SIZE = 8
-const URL_DEFAULTS = { q: '', page: '1', category: '', type: '', lowStock: '' }
+const NO_PIECES = []
+const URL_DEFAULTS = { q: '', piece: '', page: '1', category: '', type: '', lowStock: '' }
 
 const COLUMNS_STORAGE_KEY = 'inventory_visible_columns'
 
@@ -103,10 +106,10 @@ const COLUMNS = [
     ) },
   { key: 'total', label: 'Total Qty', right: true, text: (i) => i.totalQuantity ?? i.quantity,
     td: 'px-4 py-3 text-right font-medium tabular-nums', render: (i, ctx) => qtyCell(i, i.totalQuantity ?? i.quantity, ctx.units) },
-  { key: 'status', label: 'Status', text: (i) => (i.quantity <= i.reorderLevel ? 'Low' : 'OK'),
+  { key: 'status', label: 'Status', text: (i) => (isLowStock(i) ? 'Low' : 'OK'),
     td: 'px-4 py-3',
     render: (i) =>
-      i.quantity <= i.reorderLevel ? (
+      isLowStock(i) ? (
         <StatusBadge status="low">Low</StatusBadge>
       ) : (
         <StatusBadge status="ok">OK</StatusBadge>
@@ -163,6 +166,12 @@ function renderComponentCell(col, c, kit) {
       <>
         {v}
         <span className="ml-1 text-xs font-normal text-slate-400">pcs</span>
+        {col.key === 'available' && c.loose > 0 && (
+          // what is left in store, and how much of it is outside a complete set
+          <span className="block text-xs font-normal text-slate-400">
+            {c.available - c.loose} in sets + {c.loose} loose
+          </span>
+        )}
       </>
     )
   }
@@ -189,11 +198,13 @@ export default function InventoryList() {
   // search, filters and page live in the address bar: shareable, bookmarkable, Back-button friendly
   const [urlState, setUrl] = useUrlParams(URL_DEFAULTS)
   const search = urlState.q
+  const pieceSearch = urlState.piece
   const page = toPage(urlState.page)
   const categoryFilter = urlState.category
   const typeFilter = oneOf(urlState.type, ['consumable', 'reusable', 'kit'], '')
   const lowOnly = ['1', 'true'].includes(urlState.lowStock)
   const setSearch = (v) => setUrl({ q: v, page: 1 }, { replace: true })
+  const setPieceSearch = (v) => setUrl({ piece: v, page: 1 }, { replace: true })
   const setPage = (n) => setUrl({ page: n })
   const setCategoryFilter = (v) => setUrl({ category: typeof v === 'function' ? v(categoryFilter) : v, page: 1 }, { replace: true })
   const setTypeFilter = (v) => setUrl({ type: v, page: 1 }, { replace: true })
@@ -226,33 +237,28 @@ export default function InventoryList() {
 
   // typing stays instant; the (large) list re-filters at low priority
   const deferredSearch = useDeferredValue(search)
+  const deferredPieceSearch = useDeferredValue(pieceSearch)
   // Every word typed must match, in any order (so "screwdriver precision 80" finds
   // "Precision Screwdriver Set (80-in-1)"); capitals and accents are ignored
   const tokens = useMemo(() => tokenize(deferredSearch), [deferredSearch])
-  const hasAll = (text) => matchesAllWords(deferredSearch, [text])
-
-  // The item itself matches (name, SKU, category or location)
-  const ownMatch = (item) =>
-    tokens.length > 0 &&
-    hasAll([item.name, item.sku, item.category, item.location].filter(Boolean).join(' '))
-
-  // Pieces inside a kit that match. A kit that matched on its own is never expanded by the
-  // search: typing a kit's name shows that kit, not every piece inside it. Only when the kit
-  // is listed *because of* a piece do we open it, and then only that piece(s) are shown.
-  const matchingPieces = (item) =>
-    tokens.length && hasComponents(item) && !ownMatch(item)
-      ? item.components.filter((c) => hasAll(c.name))
-      : []
+  const pieceTokens = useMemo(() => tokenize(deferredPieceSearch), [deferredPieceSearch])
+  // text is lower-cased / de-accented once per item list, not on every keystroke and every row
+  const searchIndex = useMemo(() => buildKitIndex(items), [items])
+  // item id -> { own, pieces, pieceHits } for every item that passes the two search boxes (see utils/kitSearch.js).
+  // A kit that matched on its own is never expanded by the search; a kit listed *because of* a piece is
+  // opened and shows only that piece(s); the kit-piece box always shows the pieces it found.
+  const matches = useMemo(() => matchItems(searchIndex, tokens, pieceTokens), [searchIndex, tokens, pieceTokens])
+  const searching = tokens.length > 0 || pieceTokens.length > 0
+  const hasKits = useMemo(() => items.some(hasComponents), [items])
 
   const filtered = useMemo(() => {
     let list = items
-    if (tokens.length) {
-      const own = new Map(list.map((i) => [i.id, ownMatch(i)]))
-      list = list.filter(
-        (i) => own.get(i.id) || (hasComponents(i) && i.components.some((c) => hasAll(c.name)))
-      )
+    if (searching) {
+      list = list.filter((i) => matches.has(i.id))
       // items that match directly come before kits listed only because of a piece inside
-      list = [...list].sort((a, b) => Number(own.get(b.id)) - Number(own.get(a.id)))
+      if (tokens.length && !pieceTokens.length) {
+        list = [...list].sort((a, b) => Number(matches.get(b.id).own) - Number(matches.get(a.id).own))
+      }
     }
     if (categoryFilter) {
       const cf = categoryFilter.toLowerCase()
@@ -260,10 +266,26 @@ export default function InventoryList() {
     }
     if (typeFilter) list = list.filter((i) => (i.itemType || 'consumable') === typeFilter)
     // same rule the server uses for the dashboard's low-stock list
-    if (lowOnly) list = list.filter((i) => Number(i.quantity) <= Number(i.reorderLevel))
+    if (lowOnly) list = list.filter(isLowStock)
     return list
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, tokens, categoryFilter, typeFilter, lowOnly])
+  }, [items, matches, searching, tokens, pieceTokens, categoryFilter, typeFilter, lowOnly])
+
+  // ids of those pieces, for highlighting their rows
+  const foundIds = useMemo(
+    () => new Map([...matches].filter(([, m]) => m.pieces.length).map(([id, m]) => [id, new Set(m.pieces.map((c) => c.id))])),
+    [matches]
+  )
+  // pieces the search found inside a kit (empty when the kit is not listed because of a piece)
+  const foundPieces = (item) => matches.get(item.id)?.pieces ?? NO_PIECES
+  // what a kit shows when expanded: everything if opened by hand, else just what the search found
+  const visiblePieces = (item) => (openKits.has(item.id) ? item.components : foundPieces(item))
+  // what an export lists under a kit: only the pieces found when the kit-piece box is used
+  const exportPieces = (item) => (pieceTokens.length ? foundPieces(item) : item.components)
+  // number of pieces found by the kit-piece box, across the listed kits
+  const piecesFound = useMemo(
+    () => (pieceTokens.length ? filtered.reduce((n, i) => n + (matches.get(i.id)?.pieceHits || 0), 0) : 0),
+    [filtered, matches, pieceTokens]
+  )
 
   const kitsWithParts = filtered.filter(hasComponents)
   const allOpen = kitsWithParts.length > 0 && kitsWithParts.every((k) => openKits.has(k.id))
@@ -275,7 +297,7 @@ export default function InventoryList() {
     })
   const toggleAll = () => setOpenKits(allOpen ? new Set() : new Set(kitsWithParts.map((k) => k.id)))
   // A kit is open when expanded by hand, or when the search matched one of its pieces
-  const isOpen = (item) => openKits.has(item.id) || matchingPieces(item).length > 0
+  const isOpen = (item) => openKits.has(item.id) || foundPieces(item).length > 0
   const rowCtx = { toggle: toggleKit, isOpen, units }
 
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE)
@@ -324,7 +346,7 @@ export default function InventoryList() {
     exportItems(exportFrom, exportTo).flatMap((i) => [
       { cells: shownColumns.map((c) => c.text(i)), kind: hasComponents(i) ? 'group' : 'item' },
       ...(hasComponents(i)
-        ? i.components.map((comp) => ({
+        ? exportPieces(i).map((comp) => ({
             cells: shownColumns.map((c) => componentText(c.key, comp, i)),
             kind: 'child',
           }))
@@ -335,17 +357,15 @@ export default function InventoryList() {
   const exportMeta = (exportFrom, exportTo) => ({
     title: 'Inventory Report',
     summary: inventoryOverview(exportItems(exportFrom, exportTo)),
-    filters: inventoryFilters({ search: search.trim(), category: categoryFilter, type: typeFilter, lowOnly }),
+    filters: inventoryFilters({ search: search.trim(), pieceSearch: pieceSearch.trim(), category: categoryFilter, type: typeFilter, lowOnly }),
   })
 
   // Excel and CSV share the same rows (as objects); `fmt` picks the writer
   const handleExportTable = (exportFrom, exportTo, fmt = 'csv') => {
-    const data = exportRows(exportFrom, exportTo).map(({ cells }) =>
-      Object.fromEntries(shownColumns.map((c, idx) => [c.label, cells[idx]]))
-    )
-    if (data.length === 0) return 'No items match the selected date range (filtered on last updated).'
-    const labels = shownColumns.map((c) => c.label)
     const list = exportRows(exportFrom, exportTo)
+    if (list.length === 0) return 'No items match the selected date range (filtered on last updated).'
+    const data = list.map(({ cells }) => Object.fromEntries(shownColumns.map((c, idx) => [c.label, cells[idx]])))
+    const labels = shownColumns.map((c) => c.label)
     return tableWriters[fmt](data, 'inventory', {
       fromDate: exportFrom,
       toDate: exportTo,
@@ -356,10 +376,11 @@ export default function InventoryList() {
   }
 
   const handleExportPDF = (exportFrom, exportTo) => {
-    const rows = exportRows(exportFrom, exportTo).map(({ cells }) => cells)
-    if (rows.length === 0) return 'No items match the selected date range (filtered on last updated).'
+    const list = exportRows(exportFrom, exportTo)
+    if (list.length === 0) return 'No items match the selected date range (filtered on last updated).'
+    const rows = list.map(({ cells }) => cells)
     // kits are bold group rows with their pieces underneath
-    const rowKinds = exportRows(exportFrom, exportTo).map((_, idx, all) => all[idx].kind)
+    const rowKinds = list.map((r) => r.kind)
     const labels = shownColumns.map((c) => c.label)
     return exportToPDF('Inventory Report', labels, rows, 'inventory', {
       fromDate: exportFrom,
@@ -397,7 +418,10 @@ export default function InventoryList() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="page-title">Inventory</h1>
-          <p className="page-subtitle">{filtered.length} items</p>
+          <p className="page-subtitle">
+            {filtered.length} items
+            {pieceTokens.length > 0 && ` · ${piecesFound} matching ${piecesFound === 1 ? 'piece' : 'pieces'} in kits`}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {kitsWithParts.length > 0 && (
@@ -486,6 +510,15 @@ export default function InventoryList() {
             <AlertTriangle className="h-4 w-4" /> Low stock only
           </button>
         </div>
+        {(hasKits || pieceSearch) && (
+          // kit pieces: lists only kits holding a matching piece, with what is left in store of each
+          <SearchBar
+            value={pieceSearch}
+            onChange={setPieceSearch}
+            placeholder="Search pieces inside kits and tool sets – see what is left in store…"
+            ariaLabel="Search kit pieces"
+          />
+        )}
       </div>
 
       <div className="card overflow-hidden">
@@ -495,7 +528,11 @@ export default function InventoryList() {
           <EmptyState
             icon={Package}
             title="No items found"
-            description={canOperateStock ? 'Try adjusting your search or add a new item.' : 'Try adjusting your search.'}
+            description={
+              pieceTokens.length
+                ? 'No kit has a piece matching that. Check the spelling or clear the kit piece search.'
+                : canOperateStock ? 'Try adjusting your search or add a new item.' : 'Try adjusting your search.'
+            }
             action={
               canOperateStock ? (
                 <button onClick={openCreate} className="btn-primary">
@@ -585,8 +622,8 @@ export default function InventoryList() {
                   </tr>
                   {hasComponents(item) && isOpen(item) &&
                     // opened by hand: all pieces; opened by the search: only the matching ones
-                    (openKits.has(item.id) ? item.components : matchingPieces(item)).map((comp) => {
-                      const hit = tokens.length > 0 && !ownMatch(item) && hasAll(comp.name)
+                    visiblePieces(item).map((comp) => {
+                      const hit = foundIds.get(item.id)?.has(comp.id) === true
                       return (
                         <tr
                           key={comp.id}

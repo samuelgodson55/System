@@ -4,7 +4,7 @@
  * server endpoint (and can never show another site's records).
  */
 
-const norm = (s) =>
+export const norm = (s) =>
   String(s ?? '')
     .toLowerCase()
     .normalize('NFD')
