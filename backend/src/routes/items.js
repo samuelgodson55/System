@@ -204,7 +204,7 @@ router.get('/', async (req, res) => {
       params.push(itemType)
     }
     // "?lowStock=false" used to count as true (any non-empty text is truthy)
-    if (['1', 'true', 'yes'].includes(String(lowStock ?? '').toLowerCase())) conditions.push('i.quantity <= i.reorder_level')
+    if (['1', 'true', 'yes'].includes(String(lowStock ?? '').toLowerCase())) conditions.push('i.reorder_level > 0 AND i.quantity <= i.reorder_level')
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
     const lim = intParam(req.query.limit, { fallback: 50, min: 1, max: 1000 })
     const pageNum = intParam(req.query.page, { fallback: 1, min: 1, max: 1e6 })
@@ -230,7 +230,7 @@ router.get('/stats', async (req, res) => {
   try {
     const [itemsRes, txnRes] = await Promise.all([
       query(`SELECT COUNT(*) AS total, COALESCE(SUM(quantity), 0) AS stock,
-                    COUNT(*) FILTER (WHERE quantity <= reorder_level) AS low
+                    COUNT(*) FILTER (WHERE reorder_level > 0 AND quantity <= reorder_level) AS low
              FROM items WHERE site_id = $1`, [req.siteId]),
       query(`SELECT COUNT(*) FILTER (WHERE parent_txn_id IS NULL) AS total,
                     COUNT(*) FILTER (WHERE parent_txn_id IS NULL AND type = 'receive' AND COALESCE(source, '') <> 'restocked') AS receives,

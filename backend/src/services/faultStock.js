@@ -10,7 +10,7 @@
  *
  * Every function expects to run inside withTransaction().
  */
-import { HttpError, lockKit, autoRepack, activeComponentCount } from './kits.js'
+import { HttpError, lockKit, autoRepack, activeComponentCount, setLooseMany } from './kits.js'
 import { applyStockDelta, stockGrid, roundQty, tidyQty, QTY_EPSILON } from './itemUnits.js'
 
 export const OUT_SOURCES = ['faulty', 'missing', 'unaccounted']
@@ -84,11 +84,6 @@ async function writeLine(client, f, { item, comp }, { type, source, qty, perform
       comp?.id || null, f.id])
 }
 
-async function setLoose(client, itemId, compId, loose) {
-  await client.query('UPDATE kit_components SET loose_quantity = $1 WHERE id = $2', [loose, compId])
-  await client.query('UPDATE items SET updated_at = NOW() WHERE id = $1', [itemId])
-}
-
 /** Remove `quantity` of the record's item / piece from the shelf. Returns the exact quantity taken. */
 export async function takeOut(client, f, quantity, performedBy) {
   const t = await target(client, f)
@@ -102,10 +97,9 @@ export async function takeOut(client, f, quantity, performedBy) {
     const short = qty - t.comp.loose_quantity
     const open = short > 0 ? Math.ceil(short / t.comp.quantity_per_kit) : 0
     if (open) await client.query('UPDATE items SET quantity = quantity - $1 WHERE id = $2', [open, t.item.id])
-    for (const c of t.comps) {
-      const loose = c.loose_quantity + open * c.quantity_per_kit - (c.id === t.comp.id ? qty : 0)
-      if (loose !== c.loose_quantity) await setLoose(client, t.item.id, c.id, loose)
-    }
+    await setLooseMany(client, t.item.id, t.comps
+      .map((c) => ({ id: c.id, was: c.loose_quantity, loose: c.loose_quantity + open * c.quantity_per_kit - (c.id === t.comp.id ? qty : 0) }))
+      .filter((c) => c.loose !== c.was))
     await client.query('UPDATE items SET updated_at = NOW() WHERE id = $1', [t.item.id])
   } else {
     qty = t.item.item_type === 'kit' ? whole(Number(quantity)) : snapQty(quantity, await stockGrid(client, t.item.id))
@@ -126,7 +120,7 @@ export async function putBack(client, f, quantity, performedBy) {
   let qty
   if (t.comp) {
     qty = whole(Number(quantity))
-    await setLoose(client, t.item.id, t.comp.id, t.comp.loose_quantity + qty)
+    await setLooseMany(client, t.item.id, [{ id: t.comp.id, loose: t.comp.loose_quantity + qty }])
     await autoRepack(client, t.item.id)
   } else {
     qty = t.item.item_type === 'kit' ? whole(Number(quantity)) : roundQty(quantity)

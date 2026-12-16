@@ -88,7 +88,7 @@ router.get('/overview', requireAdmin, async (_req, res) => {
     const { rows } = await query(
       `SELECT s.id, s.name, s.is_active,
          (SELECT COUNT(*) FROM items i WHERE i.site_id = s.id) AS item_count,
-         (SELECT COUNT(*) FROM items i WHERE i.site_id = s.id AND i.quantity <= i.reorder_level) AS low_stock_count,
+         (SELECT COUNT(*) FROM items i WHERE i.site_id = s.id AND i.reorder_level > 0 AND i.quantity <= i.reorder_level) AS low_stock_count,
          (SELECT COUNT(*) FROM item_faults f JOIN items i ON i.id = f.item_id
             WHERE i.site_id = s.id AND f.status = 'open') AS open_faults,
          (SELECT COUNT(*) FROM events e WHERE e.site_id = s.id AND e.status = 'active') AS active_events,

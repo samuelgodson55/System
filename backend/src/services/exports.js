@@ -158,7 +158,7 @@ function itemFilters(p, args) {
     args.push(p.itemType)
     where.push(`i.item_type = $${args.length}`)
   }
-  if (p.lowStock) where.push('i.quantity <= i.reorder_level')
+  if (p.lowStock) where.push('i.reorder_level > 0 AND i.quantity <= i.reorder_level')
   return `WHERE ${where.join(' AND ')}`
 }
 
@@ -189,7 +189,7 @@ async function* inventoryRows(p) {
     total: Number(r.quantity) + Number(r.outstanding),
     unit: r.item_type === 'kit' ? 'sets' : text(r.unit),
     reorder: num(r.reorder_level),
-    status: Number(r.quantity) <= Number(r.reorder_level) ? 'Low' : 'OK',
+    status: Number(r.reorder_level) > 0 && Number(r.quantity) <= Number(r.reorder_level) ? 'Low' : 'OK',
     location: text(r.location),
     loose: r.item_type === 'kit' ? num(r.loose) : '',
     description: text(r.description),
@@ -974,7 +974,7 @@ export const DATASETS = {
   },
   'low-stock': {
     title: 'Low stock / reorder list',
-    description: 'Items at or below their reorder level.',
+    description: 'Items at or below their reorder level (items with no reorder level set are not listed).',
     group: 'Stock',
     filters: ['category'],
     columns: [

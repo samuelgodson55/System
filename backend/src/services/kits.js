@@ -133,14 +133,22 @@ async function setsOutstanding(client, itemId, recipient, department) {
   return Number(rows[0].bal)
 }
 
-async function setLoose(client, compId, loose) {
-  await client.query('UPDATE kit_components SET loose_quantity=$1 WHERE id=$2', [loose, compId])
-  // Loose pieces are part of the kit's stock, so the kit counts as changed: screens that watch
-  // `updatedAt` (item history, caches) then know to reload. Previously only set changes did this.
+/**
+ * Write new loose-piece counts for several components of ONE kit in a single statement, then
+ * touch the kit once. Loose pieces are part of the kit's stock, so the kit counts as changed:
+ * screens that watch `updatedAt` (item history, caches) then know to reload.
+ * `changes` = [{ id, loose }]; entries that do not change anything should be left out by the caller.
+ * (This used to be two UPDATEs per component - a 10-piece kit meant 20 round trips per return.)
+ */
+export async function setLooseMany(client, kitId, changes) {
+  if (!changes.length) return
   await client.query(
-    'UPDATE items SET updated_at = NOW() WHERE id = (SELECT kit_id FROM kit_components WHERE id = $1)',
-    [compId]
+    `UPDATE kit_components c SET loose_quantity = v.loose
+     FROM unnest($1::uuid[], $2::int[]) AS v(id, loose)
+     WHERE c.id = v.id AND c.kit_id = $3`,
+    [changes.map((c) => c.id), changes.map((c) => c.loose), kitId]
   )
+  await client.query('UPDATE items SET updated_at = NOW() WHERE id = $1', [kitId])
 }
 
 async function setSets(client, itemId, delta) {
@@ -199,10 +207,9 @@ export async function issuePieces(client, p) {
   }
 
   if (toOpen > 0) await setSets(client, item.id, -toOpen)
-  for (const c of comps) {
-    const loose = c.loose_quantity + toOpen * c.quantity_per_kit - (wanted.get(c.id) || 0)
-    if (loose !== c.loose_quantity) await setLoose(client, c.id, loose)
-  }
+  await setLooseMany(client, item.id, comps
+    .map((c) => ({ id: c.id, was: c.loose_quantity, loose: c.loose_quantity + toOpen * c.quantity_per_kit - (wanted.get(c.id) || 0) }))
+    .filter((c) => c.loose !== c.was))
 
   const txns = []
   for (const [id, k] of wanted) {
@@ -271,11 +278,13 @@ export async function returnKit(client, p) {
 
   // Stock: complete sets snap back together; everything else goes to the loose pool.
   if (complete) await setSets(client, item.id, sets)
+  const looseChanges = []
   for (const c of comps) {
     const r = returned.get(c.id) || 0
     const toLoose = complete ? r - sets * c.quantity_per_kit : r
-    if (toLoose) await setLoose(client, c.id, c.loose_quantity + toLoose)
+    if (toLoose) looseChanges.push({ id: c.id, loose: c.loose_quantity + toLoose })
   }
+  await setLooseMany(client, item.id, looseChanges)
 
   // Always attribute the return to the original issue context(s) via FIFO so event logs and
   // SOURCE stay correct. Client source/eventId are ignored (same as plain-item returns).
@@ -371,10 +380,9 @@ export async function receivePieces(client, p) {
   const byId = new Map(comps.map((c) => [c.id, c]))
   const lines = normaliseLines(p.lines, byId)
   if (!lines.size) throw bad('Enter a quantity for at least one piece')
+  await setLooseMany(client, item.id, [...lines].map(([id, k]) => ({ id, loose: byId.get(id).loose_quantity + k })))
   const txns = []
   for (const [id, k] of lines) {
-    const c = byId.get(id)
-    await setLoose(client, id, c.loose_quantity + k)
     txns.push(await insertTxn(client, {
       itemId: item.id, type: 'receive', quantity: k, componentId: id,
       source: p.source, vendor: p.vendor, notes: p.notes, performedBy: p.performedBy,
@@ -407,7 +415,7 @@ export async function autoRepack(client, itemId) {
   const n = repackableSets(comps)
   if (n < 1) return 0
   await setSets(client, itemId, n)
-  for (const c of comps) await setLoose(client, c.id, c.loose_quantity - n * c.quantity_per_kit)
+  await setLooseMany(client, itemId, comps.map((c) => ({ id: c.id, loose: c.loose_quantity - n * c.quantity_per_kit })))
   return n
 }
 
@@ -419,7 +427,7 @@ export async function repackKit(client, itemId, requested) {
   const n = requested ? positiveInt(requested, 'Sets to repack') : max
   if (n > max) throw bad(`Only ${max} complete set(s) can be formed from loose pieces`)
   await setSets(client, item.id, n)
-  for (const c of comps) await setLoose(client, c.id, c.loose_quantity - n * c.quantity_per_kit)
+  await setLooseMany(client, item.id, comps.map((c) => ({ id: c.id, loose: c.loose_quantity - n * c.quantity_per_kit })))
   return n
 }
 

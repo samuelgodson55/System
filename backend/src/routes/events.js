@@ -2,8 +2,9 @@ import { Router } from 'express'
 import { query, withTransaction } from '../db/pool.js'
 import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { requireSite, siteEventParam } from '../middleware/site.js'
-import { uuidParam, isCalendarDate, cleanLine, clean } from '../middleware/validate.js'
+import { uuidParam, isCalendarDate, cleanLine, clean, intParam } from '../middleware/validate.js'
 import { mapTxn } from '../services/mappers.js'
+import { eventUsage } from '../services/eventUsage.js'
 import { recordAudit, diffFields, listFields } from '../services/audit.js'
 
 const router = Router()
@@ -93,17 +94,48 @@ router.get('/:id', async (req, res) => {
   }
 })
 
+/** Most lines one page may carry. Bigger ledgers are read page by page, never cut off. */
+const MAX_PAGE = 1000
+
+/**
+ * What the event used, per item / kit piece, summed in the database over EVERY ledger line (no row cap).
+ * Small however large the ledger is: one entry per item, not per transaction.
+ */
+router.get('/:id/usage', async (req, res) => {
+  try {
+    res.json(await eventUsage(req.params.id, req.siteId))
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to fetch event usage' })
+  }
+})
+
+/**
+ * The event's ledger lines, newest first.
+ *   ?limit=&offset=   one page, answered as { transactions, total, limit, offset }. `total` is the exact number of lines,
+ *                     so a screen (or an export) can prove it has them all.
+ *   (neither)         every line as a plain array, for older clients. Never truncated: a short list that looks complete
+ *                     is worse than a long one.
+ */
 router.get('/:id/transactions', async (req, res) => {
   try {
-    const { rows } = await query(
-      `SELECT t.*, kc.name AS component_name
-       FROM transactions t
+    const paged = req.query.limit !== undefined || req.query.offset !== undefined
+    const lim = intParam(req.query.limit, { fallback: 100, min: 1, max: MAX_PAGE })
+    const off = intParam(req.query.offset, { fallback: 0, min: 0, max: 1e9 })
+    const base = `FROM transactions t
        JOIN events e ON e.id = t.event_id AND e.site_id = $2
        LEFT JOIN kit_components kc ON kc.id = t.component_id
-       WHERE t.event_id=$1 ORDER BY t.created_at DESC, t.id LIMIT 5000`,
-      [req.params.id, req.siteId]
-    )
-    res.json(rows.map(mapTxn))
+       WHERE t.event_id = $1`
+    const order = 'ORDER BY t.created_at DESC, t.id'
+    if (!paged) {
+      const { rows } = await query(`SELECT t.*, kc.name AS component_name ${base} ${order}`, [req.params.id, req.siteId])
+      return res.json(rows.map(mapTxn))
+    }
+    const [{ rows }, count] = await Promise.all([
+      query(`SELECT t.*, kc.name AS component_name ${base} ${order} LIMIT $3 OFFSET $4`, [req.params.id, req.siteId, lim, off]),
+      query(`SELECT COUNT(*) ${base}`, [req.params.id, req.siteId]),
+    ])
+    res.json({ transactions: rows.map(mapTxn), total: Number(count.rows[0].count), limit: lim, offset: off })
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Failed to fetch event transactions' })
