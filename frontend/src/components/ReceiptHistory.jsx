@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowDownToLine, History, RotateCw, X } from 'lucide-react'
 import { api } from '../utils/api'
 import { useInventory } from '../context/InventoryContext'
@@ -21,6 +21,7 @@ const PAGE_SIZE = 8
  */
 export default function ReceiptHistory({ itemId = null, refreshKey = 0, onReceiveAgain, onClearItem }) {
   const { items, getUnit } = useInventory()
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [page, setPage] = useState(1)
@@ -69,7 +70,7 @@ export default function ReceiptHistory({ itemId = null, refreshKey = 0, onReceiv
   }, [itemId, debounced, page, refreshKey, reloadTick])
 
   const totalPages = Math.max(1, Math.ceil(data.total / PAGE_SIZE))
-  const itemName = itemId ? items.find((i) => i.id === itemId)?.name : null
+  const itemName = itemId ? itemsById.get(itemId)?.name : null
 
   return (
     <div className="card p-5">
@@ -137,7 +138,7 @@ export default function ReceiptHistory({ itemId = null, refreshKey = 0, onReceiv
       ) : (
         <div className={`divide-y divide-slate-100 rounded-lg border border-slate-200 ${loading ? 'opacity-60' : ''}`}>
           {data.rows.map((txn) => {
-            const item = items.find((i) => i.id === txn.itemId)
+            const item = itemsById.get(txn.itemId)
             const unit = getUnit(txn.unitId)
             const isKit = item?.itemType === 'kit'
             const unitLabel = isKit ? (txn.componentId ? 'pcs' : 'sets') : unit?.abbreviation

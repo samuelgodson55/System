@@ -4,6 +4,7 @@ import { Calendar, CornerDownLeft, FileText, Package, Search, X } from 'lucide-r
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import { ROUTES } from '../utils/navigation'
+import { isLowStock } from '../utils/lowStock'
 import { searchEverything } from '../utils/search'
 import { baseAbbr, fmtQty } from '../utils/units'
 import { formatDate } from '../utils/format'
@@ -319,7 +320,7 @@ function ResultRow({ row, units }) {
   const r = row.record
   if (row.kind === 'item') {
     const isKit = r.itemType === 'kit'
-    const low = r.quantity <= r.reorderLevel
+    const low = isLowStock(r)
     return (
       <>
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500"><Package className="h-4 w-4" /></span>
