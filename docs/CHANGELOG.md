@@ -2,6 +2,9 @@
 
 One note per change. Use the list below as a table of contents; each note says what changed, why, and any deploy step.
 
+- [Dashboard: clickable events + efficiency and logic fixes](changelog/CHANGELOG-clickable-dashboard-events.md)
+- [Fix: items with no reorder level are no longer flagged low](changelog/CHANGELOG-no-reorder-level.md)
+- [Kit piece search on the Inventory page, always-on search on the kit page, faster kit stock writes](changelog/CHANGELOG-kit-piece-search.md)
 - [Faults & Missing stock lines: report and audit wording tidy](changelog/CHANGELOG-register-stock-tidy.md)
 - [Fix: Faults & Missing retries stuck on an old answer](changelog/CHANGELOG-fault-stock-retry-fix.md)
 - [Faults & Missing: optional stock deduction and add-back](changelog/CHANGELOG-register-stock.md)
