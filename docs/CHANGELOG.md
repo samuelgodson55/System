@@ -2,6 +2,8 @@
 
 One note per change. Use the list below as a table of contents; each note says what changed, why, and any deploy step.
 
+- [Kits: "set opened" / "repacked" are recorded, and removed pieces can be selected](changelog/CHANGELOG-kit-piece-opened-repacked.md)
+- [Kits: see the history of a single piece](changelog/CHANGELOG-kit-piece-history.md)
 - [Dashboard: clickable events + efficiency and logic fixes](changelog/CHANGELOG-clickable-dashboard-events.md)
 - [Fix: items with no reorder level are no longer flagged low](changelog/CHANGELOG-no-reorder-level.md)
 - [Kit piece search on the Inventory page, always-on search on the kit page, faster kit stock writes](changelog/CHANGELOG-kit-piece-search.md)
