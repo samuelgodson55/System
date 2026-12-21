@@ -4,6 +4,7 @@ import { usePermissions } from '../hooks/usePermissions'
 import Modal from './Modal'
 import KitComponentsEditor from './KitComponentsEditor'
 import ItemUnitsPicker from './ItemUnitsPicker'
+import ChangeBaseUnitModal from './ChangeBaseUnitModal'
 import CategorySelect from './CategorySelect'
 import CategoryManagerModal from './CategoryManagerModal'
 import { baseAbbr, suggestPerBase } from '../utils/units'
@@ -105,6 +106,8 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
   const [formError, setFormError] = useState('') // a refusal from the server
   const [saving, setSaving] = useState(false)
   const [managingCategories, setManagingCategories] = useState(false)
+  const [changingUnit, setChangingUnit] = useState(false)
+  const canConvert = !!editing?.hasHistory && isAdmin && editing.itemType !== 'kit'
 
   // Start from fresh values every time the dialog is opened
   useEffect(() => {
@@ -115,6 +118,7 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
       setFormError('')
       clear()
       setManagingCategories(false)
+      setChangingUnit(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, item?.id])
@@ -340,7 +344,9 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
             error={errors.baseUnitId}
             hint={
               editing?.hasHistory
-                ? "This item already has stock history, so what it is counted in can't be changed."
+                ? canConvert
+                  ? 'This item has stock history, so the unit is changed with “Change unit…” below, which converts the history too.'
+                  : "This item already has stock history, so what it is counted in can't be changed."
                 : 'What the stock number is measured in, e.g. Litre for engine oil. Tick a bigger unit (Drum) below to receive it in that and issue it in litres.'
             }
           >
@@ -357,6 +363,11 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
               ))}
             </Select>
           </Field>
+          {canConvert && (
+            <button type="button" onClick={() => setChangingUnit(true)} className="-mt-2 text-sm text-primary-600 hover:underline">
+              Change unit… (converts the stock and its history)
+            </button>
+          )}
           <ItemUnitsPicker
             originalUnitIds={editing?.unitIds || []}
             units={units}
@@ -421,6 +432,20 @@ export default function ItemFormModal({ open, onClose, item = null, onSaved }) {
         </div>
       </form>
     </Modal>
+    {canConvert && (
+      <ChangeBaseUnitModal
+        open={open && changingUnit}
+        onClose={() => setChangingUnit(false)}
+        item={editing}
+        onChanged={(fresh, summary) => {
+          setChangingUnit(false)
+          baseline.current = JSON.stringify(form) // the form is stale now (its numbers were in the old unit): close it without a "discard?" question
+          toast.success(<>Now counting <strong>{fresh?.name || editing.name}</strong> in <strong>{summary.to.name}</strong></>)
+          onClose()
+          onSaved?.(fresh)
+        }}
+      />
+    )}
     <CategoryManagerModal
       open={open && !blocked && isAdmin && managingCategories}
       onClose={() => setManagingCategories(false)}

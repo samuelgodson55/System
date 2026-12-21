@@ -16,6 +16,7 @@ const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
  *  onChange     (name) – every keystroke / pick
  *  onPick       (recipient, { explicit }) – a saved recipient was chosen (explicit = from the list)
  *  onEdit       (recipient) – "Edit" next to a saved recipient
+ *  newHint      text under the box for a name that is not on the list yet
  */
 export default function RecipientCombobox({
   value,
@@ -25,6 +26,7 @@ export default function RecipientCombobox({
   onEdit,
   required = true,
   placeholder = 'Choose a recipient or type a new name',
+  newHint = 'New recipient — added to the list when you confirm the issue.',
   id,
   className = '',
   'aria-invalid': ariaInvalid,
@@ -224,7 +226,7 @@ export default function RecipientCombobox({
             )}
           </p>
         ) : text.trim() ? (
-          <p className="text-amber-700">New recipient — added to the list when you confirm the issue.</p>
+          <p className="text-amber-700">{newHint}</p>
         ) : (
           <p className="text-slate-400">Pick from the list, or type a new name.</p>
         )}

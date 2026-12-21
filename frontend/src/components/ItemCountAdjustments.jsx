@@ -25,8 +25,8 @@ export default function ItemCountAdjustments({ itemId, version }) {
             {rows.map((r, i) => (
               <tr key={`${r.countId}-${i}`}>
                 <td className="px-4 py-2"><Link to={`/stock-count/${r.countId}`} className="text-primary-700 hover:underline">{r.countName}</Link><p className="text-xs text-slate-400">{dayLabel(r.countDate)}</p></td>
-                <td className={`px-4 py-2 text-right font-medium tabular-nums ${r.adjustment < 0 ? 'text-red-600' : 'text-blue-600'}`}>{fmtVar(r.adjustment)}</td>
-                <td className="px-4 py-2 text-right tabular-nums text-slate-600">{round(r.before)} → {round(r.after)}</td>
+                <td className={`px-4 py-2 text-right font-medium tabular-nums ${r.adjustment < 0 ? 'text-red-600' : 'text-blue-600'}`}>{fmtVar(r.adjustment)}{r.unit ? ` ${r.unit}` : ''}</td>
+                <td className="px-4 py-2 text-right tabular-nums text-slate-600">{round(r.before)} → {round(r.after)}{r.unit ? ` ${r.unit}` : ''}</td>
                 <td className="px-4 py-2">{r.reasonLabel}{r.note ? <span className="text-slate-500"> – {r.note}</span> : null}</td>
                 <td className="px-4 py-2 text-slate-600">{r.approvedBy}</td>
               </tr>

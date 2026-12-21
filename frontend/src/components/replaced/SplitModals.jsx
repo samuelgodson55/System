@@ -45,8 +45,12 @@ function Footer({ busy, disabled, error, onClose, onSave }) {
 
 const QtyInput = (props) => <input type="number" min="0" step="any" inputMode="decimal" className="input text-right" {...props} />
 
-/** Split what is left of one receipt between the possible decisions. target = { itemId, name, batch } */
-export function AssessModal({ target, onClose, onDone }) {
+/**
+ * Split what is left of one receipt between the possible decisions. target = { itemId, name, batch }.
+ * `kit`: the receipt is a kit or a kit piece handed back by a department (target.batch = { id, remaining, department, conditions, unit }):
+ * counted in whole sets / pieces, saved through the kit endpoint. Nothing else about the dialog changes.
+ */
+export function AssessModal({ target, onClose, onDone, kit = false }) {
   const [split, setSplit] = useState({})
   const { busy, error, run } = useSave(target?.batch.id)
   const options = CONDITIONS.filter((c) => c.value !== 'unassessed')
@@ -55,27 +59,30 @@ export function AssessModal({ target, onClose, onDone }) {
   }, [target?.batch.id]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!target) return null
   const left = Math.round((target.batch.remaining - options.reduce((n, c) => n + num(split[c.value]), 0)) * 1e6) / 1e6
-  const bad = left < 0 || options.some((c) => num(split[c.value]) < 0)
+  const whole = !kit || options.every((c) => Number.isInteger(num(split[c.value])))
+  const bad = left < 0 || !whole || options.some((c) => num(split[c.value]) < 0)
   const save = () => run(
-    (requestId) => api.assessReplacedParts({
-      requestId,
-      lines: [{ itemId: target.itemId, receiptId: target.batch.id, split: Object.fromEntries(options.map((c) => [c.value, num(split[c.value])])) }],
-    }),
+    (requestId) => {
+      const parts = Object.fromEntries(options.map((c) => [c.value, num(split[c.value])]))
+      return kit
+        ? api.assessReplacedKits({ requestId, lines: [{ receiptId: target.batch.id, split: parts }] })
+        : api.assessReplacedParts({ requestId, lines: [{ itemId: target.itemId, receiptId: target.batch.id, split: parts }] })
+    },
     onDone
   )
   return (
-    <Modal open onClose={onClose} title="Assess parts" busy={busy}>
+    <Modal open onClose={onClose} title={kit ? (target.batch.unit === 'pcs' ? 'Assess kit pieces' : 'Assess kit sets') : 'Assess parts'} busy={busy}>
       <div className="space-y-4">
-        <p className="text-sm text-slate-500">{target.name} · {fmtQty(target.batch.remaining)} from {target.batch.department || 'an unrecorded department'}</p>
+        <p className="text-sm text-slate-500">{target.name} · {fmtQty(target.batch.remaining)}{kit ? ` ${target.batch.unit || ''}` : ''} from {target.batch.department || 'an unrecorded department'}</p>
         <div className="grid grid-cols-2 gap-3">
           {options.map((c) => (
             <Field key={c.value} label={c.label}>
-              <QtyInput value={split[c.value] ?? ''} onChange={(e) => setSplit({ ...split, [c.value]: e.target.value })} />
+              <QtyInput value={split[c.value] ?? ''} onChange={(e) => setSplit({ ...split, [c.value]: e.target.value })} {...(kit ? { step: 1, inputMode: 'numeric' } : {})} />
             </Field>
           ))}
         </div>
-        <p className={`text-sm ${left < 0 ? 'text-red-600' : 'text-slate-500'}`}>
-          {left < 0 ? `That is ${fmtQty(-left)} more than there is.` : `Still awaiting assessment: ${fmtQty(left)}`}
+        <p className={`text-sm ${left < 0 || !whole ? 'text-red-600' : 'text-slate-500'}`}>
+          {left < 0 ? `That is ${fmtQty(-left)} more than there is.` : !whole ? 'Kits and pieces are counted in whole numbers.' : `Still awaiting assessment: ${fmtQty(left)}`}
         </p>
         <Footer busy={busy} disabled={bad} error={error} onClose={onClose} onSave={save} />
       </div>

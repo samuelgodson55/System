@@ -3,6 +3,8 @@ import { api } from '../utils/api'
 import Modal, { useModalDirty } from './Modal'
 import Field from './Field'
 import DateInput from './DateInput'
+import RecipientCombobox from './RecipientCombobox'
+import { useRecipients } from '../hooks/useRecipients'
 import { formatDateTime } from '../utils/format'
 import { isMovable, placeOf } from '../utils/ledgerPlace'
 import { dateToMoment, localDateStr, momentError, momentToDate } from '../utils/occurredAt'
@@ -31,6 +33,9 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [dirty, setDirty] = useState(false)
+  // the same saved list the Issue Stock screen offers; not fetched for lines that never show a recipient
+  const wantsRecipient = !!txn && !['disposed', 'exchanged', 'repair', 'faulty', 'missing', 'unaccounted'].includes(txn.source) && (txn.type === 'issue' || txn.type === 'return' || !!txn.recipient)
+  const { recipients } = useRecipients({ enabled: wantsRecipient })
 
   useEffect(() => {
     if (!txn) return
@@ -164,7 +169,23 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
 
         {!isDisposal && (isIssueOrReturn || f.recipient) && (
           <Field label="Recipient" required={isIssueOrReturn}>
-            <input className="input" value={f.recipient} maxLength={200} onChange={set('recipient')} autoFocus={!isReceive} />
+            <RecipientCombobox
+              value={f.recipient}
+              recipients={recipients}
+              required={false}
+              newHint="New recipient — added to the saved list when you save."
+              onChange={(recipient) => {
+                setF((x) => (x.recipient === recipient ? x : { ...x, recipient }))
+                setDirty((d) => d || recipient !== f.recipient)
+              }}
+              onPick={(r, { explicit }) => {
+                // choosing someone from the list brings their saved department, as when issuing; just tabbing past a
+                // matching name never overwrites it, and a person with no saved department keeps what is filled in
+                if (!explicit || !r.department) return
+                setF((x) => (x.department === r.department ? x : { ...x, department: r.department }))
+                setDirty((d) => d || r.department !== f.department)
+              }}
+            />
           </Field>
         )}
 
@@ -176,6 +197,11 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
             <option key={d} value={d} />
           ))}
         </datalist>
+        {wantsRecipient && item?.itemType === 'kit' && (
+          <p className="-mt-2 text-xs text-slate-500">
+            A kit entry changes hands as a whole: the recipient and department are changed on the set and on every piece saved with it.
+          </p>
+        )}
 
         {isReceive && (
           <Field label="Vendor / source" optional>

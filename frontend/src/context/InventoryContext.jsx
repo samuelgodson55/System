@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react'
-import { api } from '../utils/api'
+import { api, setUnitsEpoch } from '../utils/api'
+import { UNITS_CHANGED_EVENT } from '../utils/unitsEpoch'
 import { useAuth } from './AuthContext'
 import { useSite } from './SiteContext'
 import { moveStock, insertAt, patchRecord, unpatchRecord, pick, changedKeys } from '../utils/optimistic'
@@ -80,6 +81,7 @@ export function InventoryProvider({ children }) {
 
   const refresh = useCallback(async () => {
     if (!userId) {
+      setUnitsEpoch(null)
       setItems([])
       setUnits([])
       setEvents([])
@@ -97,6 +99,11 @@ export function InventoryProvider({ children }) {
     setLoading(true)
     setError(null)
     try {
+      // The units version is read BEFORE the data: if an item is converted in between, this screen holds an older version than its
+      // data, which can only cause one extra "reload" prompt, never a change written in the wrong unit. An older server (no
+      // such answer) simply leaves the check off.
+      const epoch = await api.getUnitsEpoch().then((r) => r?.epoch ?? null).catch(() => null)
+      if (mine !== loadId.current) return
       const [itemsRes, unitsRes, eventsRes, catsRes] = await Promise.all([
         fetchAllItems(),
         api.getUnits(),
@@ -104,6 +111,7 @@ export function InventoryProvider({ children }) {
         api.getCategoryList().catch(() => []),
       ])
       if (mine !== loadId.current) return
+      setUnitsEpoch(epoch)
       setItems(itemsRes)
       setCategoryRecords(catsRes)
       setServerCategories(catsRes.map((c) => c.name))
@@ -128,6 +136,22 @@ export function InventoryProvider({ children }) {
   useEffect(() => {
     refresh()
   }, [refresh])
+
+  // A change was refused because an administrator converted an item to another unit after this screen was loaded:
+  // reload everything (and with it the new units version). Several refused saves at once cause a single reload.
+  useEffect(() => {
+    if (!userId) return undefined
+    let timer
+    const onUnitsChanged = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => refresh(), 250)
+    }
+    window.addEventListener(UNITS_CHANGED_EVENT, onUnitsChanged)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener(UNITS_CHANGED_EVENT, onUnitsChanged)
+    }
+  }, [userId, refresh])
 
   // Every category in use (from the server's full list plus anything just created/edited)
   const categories = useMemo(() => {
@@ -430,8 +454,9 @@ export function InventoryProvider({ children }) {
   // Deleting a ledger line changes stock, so re-read the item it belonged to
   const deleteTransaction = useCallback(
     async (id, itemId) => {
-      await api.deleteTransaction(id)
+      const result = await api.deleteTransaction(id) // null for one plain line; { deletedIds } when a kit entry went with its pieces
       if (itemId) await refreshItem(itemId)
+      return result
     },
     [refreshItem]
   )

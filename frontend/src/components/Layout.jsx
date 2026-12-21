@@ -132,17 +132,19 @@ export default function Layout() {
     return () => window.removeEventListener('recovered-parts-changed', force)
   }, [])
   const [partsTick, setPartsTick] = useState(0)
+  // Only the newest request may set the badge. (Cancelling in the effect's cleanup would drop the answer whenever the person
+  // moved to another screen while it was on its way, and the one-minute throttle below would then skip the next request.)
+  const partsRequest = useRef(0)
   useEffect(() => {
-    if (!hasTrackedCategory) return undefined
+    if (!hasTrackedCategory) return
     const key = `${activeSiteId || ''}`
     const last = partsCheckedAt.current
-    if (last.key === key && Date.now() - last.at < 60_000) return undefined
+    if (last.key === key && Date.now() - last.at < 60_000) return
     partsCheckedAt.current = { key, at: Date.now() }
-    let cancelled = false
+    const mine = ++partsRequest.current
     api.getReplacedPartsSummary()
-      .then((s) => { if (!cancelled) setOverdueParts({ overdueItems: s.overdueItems || 0, oldestDays: s.oldestDays || 0 }) })
-      .catch(() => {}) // purely informational
-    return () => { cancelled = true }
+      .then((s) => { if (mine === partsRequest.current) setOverdueParts({ overdueItems: s.overdueItems || 0, oldestDays: s.oldestDays || 0 }) })
+      .catch(() => { if (mine === partsRequest.current) partsCheckedAt.current = { key: '', at: 0 } }) // purely informational; try again on the next screen
   }, [hasTrackedCategory, activeSiteId, location.pathname, partsTick])
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const mainRef = useRef(null)
