@@ -1,8 +1,9 @@
 import { Router } from 'express'
-import { query, withTransaction } from '../db/pool.js'
+import { pool, query, withTransaction } from '../db/pool.js'
 import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { uuidParam } from '../middleware/validate.js'
 import { recordAudit, diffFields, listFields } from '../services/audit.js'
+import { readEpoch } from '../services/unitsEpoch.js'
 
 const router = Router()
 router.use(authenticate)
@@ -17,6 +18,16 @@ function mapUnit(r) {
     isBase: r.is_base,
   }
 }
+
+/** The units version this browser must send with its changes (see services/unitsEpoch.js). */
+router.get('/epoch', async (_req, res) => {
+  try {
+    res.json({ epoch: await readEpoch(pool) })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to read the units version' })
+  }
+})
 
 router.get('/', async (_req, res) => {
   try {

@@ -15,6 +15,7 @@
  *    why, and the quantity before and after. A closed count is read-only history.
  *  - Only IN-STORE stock is counted. Items out on issue are not "missing" and are not part of the count.
  */
+import { lockUnitsAndCounts } from './siteLocks.js'
 import { HttpError } from './kits.js'
 import { applyStockDelta, roundQty } from './itemUnits.js'
 import { isCalendarDate } from '../middleware/validate.js'
@@ -207,7 +208,7 @@ export async function getLine(db, id, siteId, itemId) {
 /** Adjustments a count made to one item (shown on the item page). */
 export async function adjustmentsForItem(db, itemId, siteId, limit = 20) {
   const { rows } = await db.query(
-    `SELECT l.adjustment, l.qty_before, l.qty_after, l.reason, l.note, l.applied_at, c.id AS count_id, c.name, c.count_date::text AS count_date, c.closed_by
+    `SELECT l.adjustment, l.unit, l.qty_before, l.qty_after, l.reason, l.note, l.applied_at, c.id AS count_id, c.name, c.count_date::text AS count_date, c.closed_by
      FROM stock_count_lines l
      JOIN stock_counts c ON c.id = l.count_id
      WHERE l.item_id = $1 AND c.site_id = $2 AND l.applied_at IS NOT NULL
@@ -216,7 +217,7 @@ export async function adjustmentsForItem(db, itemId, siteId, limit = 20) {
   )
   return rows.map((r) => ({
     countId: r.count_id, countName: r.name, countDate: r.count_date,
-    adjustment: Number(r.adjustment), before: Number(r.qty_before), after: Number(r.qty_after),
+    unit: r.unit || '', adjustment: Number(r.adjustment), before: Number(r.qty_before), after: Number(r.qty_after),
     reason: r.reason, reasonLabel: REASONS[r.reason]?.label || r.reason, note: r.note,
     appliedAt: r.applied_at, approvedBy: r.closed_by,
   }))
@@ -239,6 +240,8 @@ export async function startCount(client, { siteId, name, countDate, blind, categ
   const finalName = readText(name, MAX_NAME, 'The name') || defaultName(date)
   const cat = readText(category, 120, 'The category')
   const note = readText(notes, 500, 'The notes')
+  // never copy item quantities while an item is being converted to another unit (services/baseUnitChange.js takes the same lock)
+  await lockUnitsAndCounts(client, siteId)
   let created
   try {
     created = await client.query(

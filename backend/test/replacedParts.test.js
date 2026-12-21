@@ -64,3 +64,26 @@ test('date received: a stamp is never later than now; a day too far ahead or a b
   assert.throws(() => receivedStamp('2026-12-16', now), /future/)
   assert.throws(() => receivedStamp('2026-02-31', now), /YYYY-MM-DD/)
 })
+
+import { kitAssessmentFor, kitConditions } from '../src/services/replacedParts.js'
+
+test('a kit receipt is assessed in whole sets / pieces and never beyond what came back', () => {
+  assert.deepEqual(kitAssessmentFor(3, { split: { reuse: 2, dispose: 1 } }), { stored: { reuse: 2, dispose: 1 } })
+  assert.deepEqual(kitAssessmentFor(3, { split: { reuse: 1 } }), { stored: { reuse: 1 } }) // the rest awaits assessment
+  assert.match(kitAssessmentFor(3, { split: { reuse: 2, repair: 2 } }).error, /Only 3/)
+  assert.match(kitAssessmentFor(3, { split: { reuse: 1.5 } }).error, /whole numbers/)
+  assert.match(kitAssessmentFor(3, { split: { reuse: -1 } }).error, /whole numbers/)
+})
+
+test('one decision for a whole kit receipt, and "awaiting assessment" clears it', () => {
+  assert.deepEqual(kitAssessmentFor(4, { condition: 'repair' }), { stored: { repair: 4 } })
+  assert.deepEqual(kitAssessmentFor(4, { condition: 'unassessed' }), { stored: {} })
+  assert.match(kitAssessmentFor(4, { condition: 'scrap' }).error, /condition/i)
+  assert.match(kitAssessmentFor(4, {}).error, /condition/i)
+})
+
+test('what a kit receipt shows follows its stored assessment, and a later smaller quantity shrinks it', () => {
+  assert.deepEqual(kitConditions(5, { reuse: 2, dispose: 1 }), { reuse: 2, repair: 0, exchange: 0, dispose: 1, unassessed: 2 })
+  assert.deepEqual(kitConditions(2, { reuse: 2, dispose: 1 }), { reuse: 2, repair: 0, exchange: 0, dispose: 0, unassessed: 0 })
+  assert.equal(kitConditions(3, null).unassessed, 3) // receipts made before assessment existed
+})

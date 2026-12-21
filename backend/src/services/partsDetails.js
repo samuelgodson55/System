@@ -35,3 +35,18 @@ export function readPartsDetails(p) {
   if (out.counterparty && out.counterparty.length > 200) throw new HttpError(400, 'The name must be 200 characters or fewer')
   return out
 }
+
+/**
+ * A receipt of loose kit pieces (components), ready for kits.receivePieces. When the pieces came back from a department it
+ * checks and tidies the department and reads the repair details exactly as a single-item receipt does; for any other
+ * source those fields are dropped so a stray value can never be recorded. Call inside the caller's transaction.
+ */
+export async function prepareKitReceipt(client, p) {
+  if (p.source !== RECEIVE_SOURCE) {
+    return { ...p, department: undefined, equipment: undefined, reference: undefined, counterparty: undefined }
+  }
+  const department = await canonicalDepartment(client, p.department)
+  if (!department) throw new HttpError(400, 'Enter the department the parts came from')
+  const details = readPartsDetails(p)
+  return { ...p, vendor: undefined, department, ...details }
+}

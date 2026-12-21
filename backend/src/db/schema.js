@@ -312,6 +312,28 @@ EXCEPTION WHEN others THEN
   RAISE WARNING 'register stock movements could not be set up: %', SQLERRM;
 END $$;
 
+-- Two more quantities that are measured in an item's base unit and so must be able to hold a converted value. When an
+-- administrator changes what an item is counted in (10 pieces -> 0.2083 pack, see services/baseUnitChange.js), a reorder level
+-- or a fault quantity needs the same 10 decimals as the stock itself. Existing values are kept exactly (a 4-decimal number is a
+-- valid 10-decimal number); a column that is already wide enough is skipped, so a restart does nothing. A failure here is a
+-- warning, never a stop: the app (and the unit conversion, which then rounds to 4 decimals) keeps working.
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN
+    SELECT * FROM (VALUES ('items', 'reorder_level'), ('item_faults', 'quantity_affected')) AS t(tbl, col)
+  LOOP
+    IF COALESCE((
+         SELECT numeric_scale FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = r.tbl AND column_name = r.col
+       ), 10) < 10 THEN
+      EXECUTE format('ALTER TABLE %I ALTER COLUMN %I TYPE NUMERIC(22,10)', r.tbl, r.col);
+    END IF;
+  END LOOP;
+EXCEPTION WHEN others THEN
+  RAISE WARNING 'reorder level / fault quantity could not be widened: %', SQLERRM;
+END $$;
+
 -- Categories as real, editable records (rename / merge / remove-when-empty).
 -- items.category stays plain text so every existing query, export and SKU rule keeps working;
 -- this table only adds a stable list (including categories with no items yet). It starts empty
@@ -699,6 +721,44 @@ BEGIN
   END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_transactions_recorded_at ON transactions (recorded_at) WHERE recorded_at IS NOT NULL;
+
+-- Kit piece history: when a set is OPENED (its pieces become loose) or loose pieces are REPACKED into complete sets, the
+-- ledger gets no line (nothing was issued, returned or received). This append-only table records those two events, one row per
+-- piece, so a piece's history can explain why it moved between "in a set" and "loose". It is purely informational: nothing in
+-- stock, outstanding or report maths reads it. It deliberately has NO foreign keys: a backup made before this table existed
+-- has no DROP for it, so a key into kit_components / items would stop that backup from being restored (psql cannot drop the
+-- referenced table). The app removes a deleted piece's / kit's rows itself, and every read ignores rows whose piece is gone.
+--   kind        'opened' | 'repacked'
+--   reason      what caused it: 'issue' | 'fault' (opened) / 'return' | 'receive' | 'fault' | 'manual' (repacked)
+--   sets        how many sets were opened / formed in that one operation
+--   quantity    pieces of THIS piece that moved (= sets x quantity per set)
+--   batch_id    shared by every piece row written by one operation, so the kit-level view can show one line per operation
+CREATE TABLE IF NOT EXISTS kit_piece_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  kit_id UUID NOT NULL,
+  component_id UUID NOT NULL,
+  kind VARCHAR(10) NOT NULL CHECK (kind IN ('opened', 'repacked')),
+  reason VARCHAR(12),
+  sets INTEGER NOT NULL CHECK (sets > 0),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  batch_id UUID NOT NULL,
+  performed_by VARCHAR(120),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_kit_piece_events_component ON kit_piece_events (component_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kit_piece_events_kit ON kit_piece_events (kit_id, created_at DESC);
+-- The ledger lines of the save that caused the event (an issued piece, a return, a received piece), so that when an administrator
+-- deletes that entry the note goes with it instead of describing something that never happened. A plain list of ids, no foreign
+-- key, for the same reason as above. NULL for notes written before this column existed and for a manual "Repack" (no ledger line).
+ALTER TABLE kit_piece_events ADD COLUMN IF NOT EXISTS txn_ids UUID[];
+-- a database that already ran the first version of this table has the two keys: drop them (idempotent; nothing else depends on them)
+DO $$
+BEGIN
+  ALTER TABLE kit_piece_events DROP CONSTRAINT IF EXISTS kit_piece_events_kit_id_fkey;
+  ALTER TABLE kit_piece_events DROP CONSTRAINT IF EXISTS kit_piece_events_component_id_fkey;
+EXCEPTION WHEN others THEN
+  RAISE WARNING 'kit_piece_events keys could not be dropped: %', SQLERRM;
+END $$;
 `
 
 /** Apply the schema using a pg client or pool. */

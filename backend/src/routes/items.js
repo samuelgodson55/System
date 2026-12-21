@@ -8,6 +8,8 @@ import { syncItemUnits, tidyQty, QTY_EPSILON, roundQty, snapToGrid, stockGrid } 
 import { ensureCategory } from '../services/categories.js'
 import { HOLD_JOIN, HOLD_COLUMNS, describeHold, readReason } from '../services/issueHold.js'
 import { recordAudit, diffFields, listFields } from '../services/audit.js'
+import { changeItemBaseUnit, readRatio, DryRun, NeedsRatio } from '../services/baseUnitChange.js'
+import { gate } from '../services/unitsEpoch.js'
 
 const ITEM_TYPES = ['consumable', 'reusable', 'kit']
 
@@ -291,6 +293,79 @@ export async function generateSku(db, category, siteId) {
   }
 }
 
+/**
+ * Kit piece history that has no ledger line: sets being OPENED and loose pieces being REPACKED
+ * (kit_piece_events), plus the pieces that were removed from the kit but still have history.
+ *   GET /items/:id/piece-events?piece=<component id>&limit=&offset=
+ *     - with `piece` (active or removed piece of this kit): one row per event for that piece
+ *     - without: one row per operation (all its pieces rolled into one line, `pieceCount` says how many)
+ * Read only. The kit is already limited to the user's site (router.param above).
+ */
+router.get('/:id/piece-events', async (req, res) => {
+  try {
+    const { piece } = req.query
+    if (piece && !isUuid(piece)) return res.status(400).json({ error: 'Invalid piece' })
+    const lim = intParam(req.query.limit, { fallback: 10, min: 1, max: 100 })
+    const off = intParam(req.query.offset, { fallback: 0, min: 0, max: 1e9 })
+    const removed = await query(
+      `SELECT c.id, c.name FROM kit_components c
+       WHERE c.kit_id = $1 AND NOT c.is_active AND EXISTS (SELECT 1 FROM transactions t WHERE t.component_id = c.id)
+       ORDER BY lower(c.name), c.id`,
+      [req.params.id]
+    )
+    const removedPieces = removed.rows.map((c) => ({ id: c.id, name: c.name }))
+    let events
+    let total
+    if (piece) {
+      const [list, count] = await Promise.all([
+        query(
+          `SELECT e.id, e.kind, e.reason, e.sets, e.quantity, e.performed_by, e.created_at, e.component_id, c.name AS component_name
+           FROM kit_piece_events e JOIN kit_components c ON c.id = e.component_id
+           WHERE e.kit_id = $1 AND e.component_id = $2
+           ORDER BY e.created_at DESC, e.id DESC LIMIT $3 OFFSET $4`,
+          [req.params.id, piece, lim, off]
+        ),
+        query(
+          `SELECT COUNT(*)::int AS n FROM kit_piece_events e JOIN kit_components c ON c.id = e.component_id
+           WHERE e.kit_id = $1 AND e.component_id = $2`,
+          [req.params.id, piece]
+        ),
+      ])
+      events = list.rows.map((r) => ({
+        id: r.id, kind: r.kind, reason: r.reason, sets: r.sets, quantity: r.quantity, pieceCount: 1,
+        componentId: r.component_id, componentName: r.component_name,
+        performedBy: r.performed_by, createdAt: r.created_at,
+      }))
+      total = count.rows[0].n
+    } else {
+      const [list, count] = await Promise.all([
+        query(
+          `SELECT batch_id AS id, MIN(kind) AS kind, MIN(reason) AS reason, MIN(sets) AS sets,
+                  COUNT(*)::int AS piece_count, MIN(performed_by) AS performed_by, MIN(created_at) AS created_at
+           FROM kit_piece_events e
+           WHERE e.kit_id = $1 AND EXISTS (SELECT 1 FROM kit_components c WHERE c.id = e.component_id)
+           GROUP BY batch_id ORDER BY MIN(created_at) DESC, batch_id DESC LIMIT $2 OFFSET $3`,
+          [req.params.id, lim, off]
+        ),
+        query(
+          `SELECT COUNT(DISTINCT e.batch_id)::int AS n FROM kit_piece_events e
+           WHERE e.kit_id = $1 AND EXISTS (SELECT 1 FROM kit_components c WHERE c.id = e.component_id)`,
+          [req.params.id]
+        ),
+      ])
+      events = list.rows.map((r) => ({
+        id: r.id, kind: r.kind, reason: r.reason, sets: r.sets, quantity: null, pieceCount: r.piece_count,
+        componentId: null, componentName: null, performedBy: r.performed_by, createdAt: r.created_at,
+      }))
+      total = count.rows[0].n
+    }
+    res.json({ events, total, limit: lim, offset: off, removedPieces })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to load the piece history' })
+  }
+})
+
 router.get('/:id', async (req, res) => {
   try {
     const item = await fetchItem(req.params.id)
@@ -508,6 +583,53 @@ router.put('/:id', requireAdmin, async (req, res) => {
 })
 
 /**
+ * Change the unit an item is counted in although it already has stock history (admin).
+ *  POST /api/items/:id/change-base-unit
+ *    { fromUnitId, toUnitId, oldPerNew? | newPerOld?, dryRun? }
+ *    fromUnitId  the unit the person saw it counted in (a stale screen is refused, never half-applied)
+ *    oldPerNew   how many of the CURRENT unit make ONE of the new unit   (1 Pack = 48 Piece -> 48)
+ *    newPerOld   ...or how many of the NEW unit make ONE of the current one (1 Pack = 48 Piece, new = Piece -> 48)
+ *                (both left out when the item's own unit conversions already say how the two relate)
+ *    dryRun      true = do everything, report it, and roll it back: the preview is produced by the very code that converts
+ * Converts stock, reorder level, every ledger line, fault records and recovered-parts decisions in ONE transaction
+ * (services/baseUnitChange.js). Answers { dryRun, summary, item? } or { error, needsRatio? }.
+ */
+router.post('/:id/change-base-unit', requireAdmin, async (req, res) => {
+  try {
+    const b = req.body || {}
+    if (!isUuid(b.fromUnitId) || !isUuid(b.toUnitId)) return res.status(400).json({ error: 'Choose the unit to count this item in' })
+    const { oldPerNew, newPerOld } = readRatio(b)
+    const dryRun = b.dryRun === true
+    // a real conversion first waits for every change already running to finish and holds back new ones (services/unitsEpoch.js);
+    // a preview changes nothing, so it does not.
+    const exclusively = dryRun ? (fn) => fn() : (fn) => gate.runExclusively(fn)
+    const summary = await exclusively(() => withTransaction(async (client) => {
+      const s = await changeItemBaseUnit(client, {
+        itemId: req.params.id, siteId: req.siteId, fromUnitId: b.fromUnitId, toUnitId: b.toUnitId, oldPerNew, newPerOld,
+      })
+      if (dryRun) throw new DryRun(s) // nothing is kept: the transaction is rolled back
+      await recordAudit(client, req, {
+        action: 'item.base_unit_changed', entityType: 'item', entityId: req.params.id, entityLabel: `${s.item.sku} · ${s.item.name}`,
+        summary: `Changed what "${s.item.name}" (${s.item.sku}) is counted in from ${s.from.name} (${s.from.abbreviation}) to ${s.to.name} (${s.to.abbreviation}), ${s.sentence}; ` +
+          `stock ${s.quantity.before} → ${s.quantity.after}, ${s.ledgerLines} ledger line(s) converted`,
+        changes: {
+          'Base unit': { from: `${s.from.name} (${s.from.abbreviation})`, to: `${s.to.name} (${s.to.abbreviation})` },
+          'Quantity in store': { from: s.quantity.before, to: s.quantity.after },
+          'Reorder level': { from: s.reorderLevel.before, to: s.reorderLevel.after },
+        },
+        details: { conversion: s.sentence, ledgerLinesConverted: s.ledgerLines, faultRecordsConverted: s.faultRecords, recoveredPartsDecisionsConverted: s.assessments },
+      })
+      return s
+    }))
+    res.json({ dryRun: false, summary, item: await fetchItem(req.params.id) })
+  } catch (e) {
+    if (e instanceof DryRun) return res.json({ dryRun: true, summary: e.summary })
+    if (e instanceof NeedsRatio) return res.status(e.status).json({ error: e.message, needsRatio: true })
+    sendError(res, e, 'Failed to change the unit')
+  }
+})
+
+/**
  * Put one item on hold, release it, or make it follow its category again (manager or admin).
  *  PUT /api/items/:id/issue-hold  { mode: 'hold' | 'release' | 'inherit', reason? }
  * Only the hold fields change: stock, ledger and updated_at are left alone. Returns the refreshed item.
@@ -552,7 +674,7 @@ router.put('/:id/issue-hold', requireManager, async (req, res) => {
 /** Turn loose pieces back into complete sets. Body: { sets? } (default: as many as possible). */
 router.post('/:id/repack', requireStockOperator, async (req, res) => {
   try {
-    const n = await withTransaction((client) => repackKit(client, req.params.id, req.body?.sets))
+    const n = await withTransaction((client) => repackKit(client, req.params.id, req.body?.sets, req.user?.name))
     const item = await fetchItem(req.params.id)
     res.json({ repacked: n, item })
   } catch (e) {
@@ -591,6 +713,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       }
       // deleting an item takes its whole ledger with it, so say how much history went
       const history = await client.query('SELECT COUNT(*)::int AS n FROM transactions WHERE item_id = $1', [req.params.id])
+      await client.query('DELETE FROM kit_piece_events WHERE kit_id = $1', [req.params.id]) // no foreign key (see db/schema.js)
       await client.query('DELETE FROM items WHERE id = $1', [req.params.id])
       const it = cur.rows[0]
       await recordAudit(client, req, {

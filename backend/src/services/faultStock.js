@@ -10,7 +10,7 @@
  *
  * Every function expects to run inside withTransaction().
  */
-import { HttpError, lockKit, autoRepack, activeComponentCount, setLooseMany } from './kits.js'
+import { HttpError, lockKit, autoRepack, activeComponentCount, setLooseMany, recordPieceEvents } from './kits.js'
 import { applyStockDelta, stockGrid, roundQty, tidyQty, QTY_EPSILON } from './itemUnits.js'
 
 export const OUT_SOURCES = ['faulty', 'missing', 'unaccounted']
@@ -97,6 +97,7 @@ export async function takeOut(client, f, quantity, performedBy) {
     const short = qty - t.comp.loose_quantity
     const open = short > 0 ? Math.ceil(short / t.comp.quantity_per_kit) : 0
     if (open) await client.query('UPDATE items SET quantity = quantity - $1 WHERE id = $2', [open, t.item.id])
+    if (open) await recordPieceEvents(client, t.item.id, { kind: 'opened', reason: 'fault', sets: open, comps: t.comps, performedBy })
     await setLooseMany(client, t.item.id, t.comps
       .map((c) => ({ id: c.id, was: c.loose_quantity, loose: c.loose_quantity + open * c.quantity_per_kit - (c.id === t.comp.id ? qty : 0) }))
       .filter((c) => c.loose !== c.was))
@@ -121,7 +122,7 @@ export async function putBack(client, f, quantity, performedBy) {
   if (t.comp) {
     qty = whole(Number(quantity))
     await setLooseMany(client, t.item.id, [{ id: t.comp.id, loose: t.comp.loose_quantity + qty }])
-    await autoRepack(client, t.item.id)
+    await autoRepack(client, t.item.id, { reason: 'fault', performedBy })
   } else {
     qty = t.item.item_type === 'kit' ? whole(Number(quantity)) : roundQty(quantity)
     await applyStockDelta(client, t.item.id, qty)

@@ -6,6 +6,7 @@ import path from 'path'
 import fs from 'fs'
 import { fileURLToPath } from 'url'
 import { pool } from './db/pool.js'
+import { unitsEpochGuard } from './services/unitsEpoch.js'
 import authRoutes from './routes/auth.js'
 import itemsRoutes from './routes/items.js'
 import unitsRoutes from './routes/units.js'
@@ -91,6 +92,8 @@ app.get('/api/health', async (_req, res) => {
   }
 })
 
+// a screen loaded before an item was converted to another unit must not write in the old one (services/unitsEpoch.js)
+app.use('/api', unitsEpochGuard)
 app.use('/api/auth', authRoutes)
 app.use('/api/items', itemsRoutes)
 app.use('/api/units', unitsRoutes)

@@ -13,12 +13,13 @@ import { returnableBalance, returnEverything, resolveReturnAttribution } from '.
 import { listOutstanding } from '../services/outstanding.js'
 import { ensureRecipient } from '../services/recipients.js'
 import { assertIssuable } from '../services/issueHold.js'
-import { RECEIVE_SOURCE, canonicalDepartment, readPartsDetails } from '../services/partsDetails.js'
+import { RECEIVE_SOURCE, canonicalDepartment, readPartsDetails, prepareKitReceipt } from '../services/partsDetails.js'
 import { OUTCOME_SOURCES, REGISTER_SOURCES, REPAIRED_SOURCE } from '../services/replacedParts.js'
 import { bulkIssue, bulkReceive } from '../services/bulk.js'
 import { runOnce } from '../services/idempotency.js'
 import { readEventPhase, tagEventPhase, withReturnPhases } from '../services/eventPhase.js'
 import { reverseLedgerLines, MAX_UNDO_LINES } from '../services/undo.js'
+import { assertPlaceUnchanged, handOver, sameSaveLines } from '../services/ledgerEdit.js'
 import { reassignLedgerLines } from '../services/reassign.js'
 import { NO_DEPARTMENT, DEPT_HISTORY_FROM, departmentHistoryFilter } from '../services/exports.js'
 import { stamped, retimeLine } from '../services/effectiveTime.js'
@@ -584,14 +585,18 @@ function kitHandler(fn, label, { saveRecipient = false } = {}) {
  *                      recipient, department, source, eventId, notes, unitId? }
  *  POST /kit-return  { itemId, sets?, lines?:[{componentId,quantity}], recipient, department, notes }
  *  POST /kit-receive { itemId, lines:[{componentId,quantity}], source, vendor, notes }  (loose pieces)
+ *                    source 'department' also takes department (required), equipment, reference, handedBy
  */
-router.post('/kit-issue', requireStockOperator, kitHandler((client, p) => {
+// Sources that only the Recovered Parts and Faults & Missing screens may write (POST / refuses them the same way)
+const reservedSource = (source) => OUTCOME_SOURCES.includes(source) || source === REPAIRED_SOURCE || FAULT_SOURCES.includes(source)
+// A kit can be reissued only from Recovered Parts → Kits & pieces, which checks the assessment; Issue Stock cannot write that source
+router.post('/kit-issue', requireStockOperator, (req, res, next) => (OUTCOME_SOURCES.includes(req.body?.source) || req.body?.source === REPAIRED_SOURCE ? res.status(400).json({ error: 'Invalid source' }) : next()), kitHandler((client, p) => {
   if (p.mode === 'pieces') return issuePieces(client, p)
   if (p.mode === 'whole') return issueWholeKit(client, p)
   throw new HttpError(400, "mode must be 'whole' or 'pieces'")
 }, 'Failed to issue kit', { saveRecipient: true }))
 router.post('/kit-return', requireStockOperator, kitHandler(returnKit, 'Failed to return kit'))
-router.post('/kit-receive', requireStockOperator, kitHandler(receivePieces, 'Failed to receive pieces'))
+router.post('/kit-receive', requireStockOperator, (req, res, next) => (reservedSource(req.body?.source) ? res.status(400).json({ error: 'Invalid source' }) : next()), kitHandler(async (client, p) => receivePieces(client, await prepareKitReceipt(client, p)), 'Failed to receive pieces'))
 
 /**
  * Book back everything one person has out for the listed items, all-or-nothing.
@@ -922,23 +927,7 @@ router.post('/reassign', requireAdmin, async (req, res) => {
  */
 router.get('/:id/batch', requireAdmin, async (req, res) => {
   try {
-    const { rows } = await query(
-      `SELECT s.id, s.item_id, s.type, s.unit_quantity, s.quantity, s.unit_id, s.event_id, s.source, to_jsonb(s)->>'event_phase' AS event_phase,
-              i.name AS item_name, i.sku, u.abbreviation AS unit_abbr,
-              (s.id = t.id) AS is_this
-       FROM transactions t
-       JOIN items ti ON ti.id = t.item_id AND ti.site_id = $2
-       JOIN transactions s ON s.type = t.type AND s.created_at = t.created_at AND s.performed_by = t.performed_by
-            AND s.recipient IS NOT DISTINCT FROM t.recipient AND s.department IS NOT DISTINCT FROM t.department
-            AND s.event_id IS NOT DISTINCT FROM t.event_id AND s.source IS NOT DISTINCT FROM t.source
-            AND s.component_id IS NULL AND s.parent_txn_id IS NULL AND s.fault_id IS NULL
-       JOIN items i ON i.id = s.item_id AND i.site_id = $2
-       LEFT JOIN units u ON u.id = s.unit_id
-       WHERE t.id = $1 AND t.type IN ('issue', 'return') AND COALESCE(t.source, 'site') IN ('site', 'event')
-       ORDER BY i.name, s.id
-       LIMIT 200`,
-      [req.params.id, req.siteId]
-    )
+    const rows = await sameSaveLines({ query }, req.params.id, req.siteId)
     res.json({
       lines: rows.map((r) => ({
         id: r.id, itemId: r.item_id, itemName: r.item_name, sku: r.sku, type: r.type,
@@ -1011,6 +1000,9 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         next.source = next.event_id ? 'event' : 'site'
       }
 
+      // where an issue / return went is changed with Move, which checks the returns still match their issues
+      assertPlaceUnchanged(t, next)
+
       // Faults & Missing owns its ledger lines: only the notes may be edited, and no other line may pose as one
       const sourceChanged = (next.source || null) !== (t.source || null)
       if (sourceChanged && (FAULT_SOURCES.includes(t.source) || FAULT_SOURCES.includes(next.source))) {
@@ -1078,6 +1070,14 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         return mapTxn(mapped[0])
       }
 
+      // Who has what is worked out from recipient + department (see services/returns.js). Moving one issue or return
+      // to another person would leave its partner behind, so refuse any change that makes a balance negative. A kit
+      // entry changes hands as a whole (set line and pieces), never one row.
+      let handedOver = 0
+      if ((t.type === 'issue' || t.type === 'return') && !isDisposal) {
+        handedOver = await handOver(client, t, next)
+      }
+
       await client.query(
         `UPDATE transactions SET
            vendor = $2, recipient = $3, department = $4, notes = $5, source = $6,
@@ -1090,29 +1090,8 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         ]
       )
 
-      // Who has what is worked out from recipient + department (see services/returns.js). Moving one issue or return
-      // to another person would leave its partner behind, so refuse any change that makes a balance negative.
-      if ((t.type === 'issue' || t.type === 'return') && !isDisposal
-          && ((t.recipient || null) !== (next.recipient || null) || (t.department || null) !== (next.department || null))) {
-        const keys = [[t.recipient, t.department], [next.recipient, next.department]]
-        for (const [rcp, dept] of keys) {
-          const { rows: bal } = await client.query(
-            `SELECT COALESCE(SUM(CASE WHEN type = 'issue' THEN quantity ELSE -quantity END), 0) AS bal
-             FROM transactions
-             WHERE item_id = $1 AND recipient = $2 AND COALESCE(department, '') = $3
-               AND component_id IS NOT DISTINCT FROM $4::uuid AND type IN ('issue', 'return')`,
-            [t.item_id, rcp, dept || '', t.component_id || null]
-          )
-          if (Number(bal[0].bal) < -QTY_EPSILON) {
-            throw new HttpError(409,
-              'That change would leave returns without a matching issue for that person. '
-              + 'To rename a person or department everywhere, use People / Departments management instead.')
-          }
-        }
-      }
-
       // Admin: change WHEN the line happened (kit lines move together with their set). Checked against the rest of the history.
-      const moved = await retimeLine(client, t, b, req.user)
+      const moved = await retimeLine(client, { ...t, recipient: next.recipient, department: next.department }, b, req.user)
       if (moved) changes['Date & time'] = { from: moved.from, to: moved.to }
       if (!Object.keys(changes).length) {
         const { rows: same } = await client.query(
@@ -1138,6 +1117,7 @@ router.patch('/:id', requireAdmin, async (req, res) => {
           recordedBy: t.performed_by,
           recordedAt: t.recorded_at || t.created_at,
           ...(moved ? { linesMoved: moved.ids.length } : {}),
+          ...(handedOver > 1 ? { linesHandedOver: handedOver } : {}),
         },
       })
 
@@ -1159,34 +1139,43 @@ router.patch('/:id', requireAdmin, async (req, res) => {
 })
 
 // Deleting a ledger line must also undo its effect on stock, otherwise the
-// inventory no longer matches the history. Admin only; kit lines must be
-// corrected with a new transaction instead. (Same checks as "Undo", without the time limit.)
+// inventory no longer matches the history. Admin only. (Same checks as "Undo", without the time limit.)
+// A kit row is deleted together with the rest of its entry (the set line + its pieces, see services/undo.js):
+// the pieces go back to where they came from, and the answer lists every line that was removed.
 router.delete('/:id', requireAdmin, async (req, res) => {
   try {
-    await withTransaction(async (client) => {
+    const removed = await withTransaction(async (client) => {
       // read the line first: once it is deleted this is the only record of what it said
       const { rows } = await client.query(
-        `SELECT t.type, t.quantity, t.recipient, t.department, t.performed_by, t.notes, t.created_at,
-                i.sku, i.name AS item_name, bu.abbreviation AS unit
+        `SELECT t.type, t.quantity, t.recipient, t.department, t.performed_by, t.notes, t.created_at, t.component_id,
+                i.sku, i.name AS item_name, i.item_type, bu.abbreviation AS unit, kc.name AS piece_name
          FROM transactions t JOIN items i ON i.id = t.item_id LEFT JOIN units bu ON bu.id = i.base_unit_id
+         LEFT JOIN kit_components kc ON kc.id = t.component_id
          WHERE t.id = $1 AND i.site_id = $2`,
         [req.params.id, req.siteId]
       )
-      await reverseLedgerLines(client, [req.params.id], { siteId: req.siteId, action: 'delete', actor: req.user })
+      const result = await reverseLedgerLines(client, [req.params.id], { siteId: req.siteId, action: 'delete', actor: req.user })
       const t = rows[0]
       if (t) {
         const qty = Number(t.quantity)
+        const isKit = t.item_type === 'kit'
+        const what = isKit ? (t.component_id ? `${qty} pcs of ${t.piece_name || 'a piece'} (${t.item_name})` : `${qty} ${qty === 1 ? 'set' : 'sets'} of ${t.item_name}`) : `${qty} ${t.unit || ''} ${t.item_name}`
+        const lines = result.deletedIds.length
         await recordAudit(client, req, {
           action: 'ledger.deleted', entityType: 'ledger', entityId: req.params.id, entityLabel: `${t.item_name} (${t.sku})`,
-          summary: `Deleted the ${t.type} of ${qty} ${t.unit || ''} ${t.item_name}${t.recipient ? ` (${t.recipient})` : ''} from the ledger; stock was corrected`.replace(/\s+/g, ' '),
+          summary: `Deleted the ${t.type} of ${what}${t.recipient ? ` (${t.recipient})` : ''} from the ledger${lines > 1 ? ` together with ${lines - 1} related line${lines === 2 ? '' : 's'} of the same entry` : ''}; stock was corrected`.replace(/\s+/g, ' '),
           details: {
-            type: t.type, quantity: qty, unit: t.unit, item: t.item_name, sku: t.sku, recipient: t.recipient || null,
+            type: t.type, quantity: qty, unit: isKit ? (t.component_id ? 'pcs' : 'sets') : t.unit, item: t.item_name, sku: t.sku, recipient: t.recipient || null,
             department: t.department || null, recordedBy: t.performed_by, recordedAt: t.created_at, notes: t.notes || null,
+            ...(isKit ? { piece: t.piece_name || null, linesRemoved: lines } : {}),
           },
         })
       }
+      return result.deletedIds
     })
-    res.status(204).end()
+    // one line (every plain item): nothing to report back, exactly as before. A kit entry: which lines went.
+    if (removed.length <= 1) return res.status(204).end()
+    res.json({ deletedIds: removed })
   } catch (e) {
     if (e instanceof HttpError) return res.status(e.status).json({ error: e.status === 404 ? 'Not found' : e.message })
     console.error(e)

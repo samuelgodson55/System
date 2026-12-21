@@ -58,6 +58,7 @@ export const ACTIONS = {
   'item.updated': A('items', 'Item edited'),
   'item.deleted': A('items', 'Item deleted'),
   'item.hold_changed': A('items', 'Item issue hold changed'),
+  'item.base_unit_changed': A('items', 'Item base unit changed (history converted)'),
   'item.imported': A('items', 'Items imported from a spreadsheet'),
   // categories & units
   'category.renamed': A('catalogue', 'Category renamed / merged'),

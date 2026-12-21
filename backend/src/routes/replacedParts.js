@@ -7,7 +7,7 @@ import { recordAudit } from '../services/audit.js'
 import { isTimeZone } from '../services/timezones.js'
 import { HttpError } from '../services/kits.js'
 import { runOnce } from '../services/idempotency.js'
-import { pendingRegister, pendingSummary, departmentNames, clearedHistory, recordOutcome, assessParts, openRepairs, finishRepair, updateReceiptDetails, completeRecords, OUTCOMES } from '../services/replacedParts.js'
+import { pendingRegister, pendingSummary, departmentNames, clearedHistory, kitReceipts, recordOutcome, assessParts, assessKitReceipts, reissueKits, openRepairs, finishRepair, updateReceiptDetails, completeRecords, OUTCOMES } from '../services/replacedParts.js'
 
 const router = Router()
 router.use(authenticate, requireSite)
@@ -22,7 +22,7 @@ function fail(res, e, fallback) {
 }
 
 /**
- * GET /api/replaced-parts?search=&department=&olderThan=&condition=&page=&limit=
+ * GET /api/replaced-parts?search=&department=&olderThan=&condition=&attention=1&page=&limit=
  * What is waiting: per item the quantity pending, how long the oldest part has waited, which departments it came from
  * and the receipts behind it. Also the by-department table and the headline figures. Readable by every role.
  */
@@ -35,6 +35,7 @@ router.get('/', async (req, res) => {
         department: str(req.query.department, 120),
         olderThan: intParam(req.query.olderThan, { fallback: 0, min: 0, max: 36500 }),
         condition: str(req.query.condition, 20),
+        attention: req.query.attention === '1',
         page: intParam(req.query.page, { fallback: 1, min: 1, max: 1e6 }),
         limit: intParam(req.query.limit, { fallback: 25, min: 1, max: 200 }),
       })
@@ -44,7 +45,7 @@ router.get('/', async (req, res) => {
   }
 })
 
-/** GET /api/replaced-parts/summary → { items, oldestDays } (the figure beside the menu entry). */
+/** GET /api/replaced-parts/summary → { items, oldestDays, overdueItems } (the figure beside the menu entry). */
 router.get('/summary', async (req, res) => {
   try {
     res.json(await pendingSummary({ query }, req.siteId))
@@ -84,6 +85,23 @@ router.get('/cleared', async (req, res) => {
     )
   } catch (e) {
     fail(res, e, 'Failed to load the history')
+  }
+})
+
+/** GET /api/replaced-parts/kit-receipts?search=&condition=&page=&limit= – kits and kit pieces handed back by departments, with their assessment. */
+router.get('/kit-receipts', async (req, res) => {
+  try {
+    res.json(
+      await kitReceipts({ query }, {
+        siteId: req.siteId,
+        search: str(req.query.search),
+        condition: str(req.query.condition, 20),
+        page: intParam(req.query.page, { fallback: 1, min: 1, max: 1e6 }),
+        limit: intParam(req.query.limit, { fallback: 25, min: 1, max: 200 }),
+      })
+    )
+  } catch (e) {
+    fail(res, e, 'Failed to load the returned kits')
   }
 })
 
@@ -140,6 +158,31 @@ router.post('/reissue', requireStockOperator, (req, res) => {
     (client, entry) => recordAudit(client, req, { ...entry, action: 'parts.reissued' }))
 })
 
+/**
+ * POST /api/replaced-parts/reissue-kits  (stock operators; only kits and pieces a manager assessed as reusable can go out)
+ *   { requestId, lines: [{ itemId, quantity, componentId?, receiptIds? }], recipient, department, reference, notes }
+ * The kit counterpart of /reissue: complete sets (no componentId) or loose pieces (componentId), oldest reusable receipts first,
+ * all-or-nothing, safe to retry (`requestId`), audited as `parts.reissued`. A bad line rejects the whole request with 422 { error, lineErrors }.
+ */
+router.post('/reissue-kits', requireStockOperator, (req, res) => {
+  const b = req.body || {}
+  return once(req, res, [b.lines, b.recipient, b.department, b.reference, b.notes], async (client) => {
+    const out = await reissueKits(client, { siteId: req.siteId, lines: b.lines, recipient: b.recipient, department: b.department, reference: b.reference, notes: b.notes, performedBy: req.user?.name || 'Unknown' })
+    await recordAudit(client, req, {
+      action: 'parts.reissued',
+      entityType: 'ledger',
+      entityId: out.lines[0]?.transactionId,
+      entityLabel: out.lines.length === 1 ? `${out.lines[0].itemName} (${out.lines[0].sku})` : `${out.lines.length} recovered kits / pieces`,
+      summary: `Reissued: ${out.lines.length} recovered kit record(s) to ${out.recipient}${out.reference ? ` (ref ${out.reference})` : ''}`,
+      details: {
+        kits: true, kind: out.kind, reference: out.reference, recipient: out.recipient, department: out.department, setsOpened: out.setsOpened,
+        lines: out.lines.map((l) => ({ item: l.itemName, sku: l.sku, quantity: l.quantity, unit: l.unit })),
+      },
+    })
+    return out
+  }, 'Failed to record this')
+})
+
 /** POST /api/replaced-parts/assess  (manager or admin)  { requestId, lines } – see assessParts(). Stock is not touched. */
 router.post('/assess', requireManager, (req, res) => {
   const lines = req.body?.lines
@@ -151,6 +194,26 @@ router.post('/assess', requireManager, (req, res) => {
       entityLabel: out.lines.length === 1 ? `${out.lines[0].item} (${out.lines[0].sku})` : `${out.lines.length} recovered parts`,
       summary: `Assessed ${out.lines.length} recovered part item(s)`,
       details: { lines: out.lines.slice(0, 100) },
+    })
+    return out
+  }, 'Failed to save the assessment')
+})
+
+/**
+ * POST /api/replaced-parts/assess-kits  (manager or admin)  { requestId, lines: [{ receiptId, split } | { receiptId, condition }] }
+ * Assess kits and kit pieces handed back by departments, the same four decisions as /assess. Only records the decision:
+ * no set count, loose-piece count or stock figure changes.
+ */
+router.post('/assess-kits', requireManager, (req, res) => {
+  const lines = req.body?.lines
+  return once(req, res, lines, async (client) => {
+    const out = await assessKitReceipts(client, { siteId: req.siteId, lines })
+    await recordAudit(client, req, {
+      action: 'parts.assessed',
+      entityType: 'ledger',
+      entityLabel: out.lines.length === 1 ? `${out.lines[0].item} (${out.lines[0].sku})` : `${out.lines.length} recovered kits / pieces`,
+      summary: `Assessed ${out.lines.length} recovered kit record(s)`,
+      details: { kits: true, lines: out.lines.slice(0, 100) },
     })
     return out
   }, 'Failed to save the assessment')
@@ -215,7 +278,8 @@ router.post('/complete', requireAdmin, async (req, res) => {
 
 /**
  * PUT /api/replaced-parts/receipts/:id  (admin)  { department, equipment, reference, handedBy }
- * Fill in who an earlier receipt came from. Changes descriptive text only – never quantities, dates or stock.
+ * Fill in who an earlier receipt came from (and, optionally, the real date received). Never changes a quantity or a stock figure;
+ * a changed date is written to the audit entry.
  */
 router.put('/receipts/:id', requireAdmin, async (req, res) => {
   try {
@@ -226,7 +290,7 @@ router.put('/receipts/:id', requireAdmin, async (req, res) => {
         department: b.department, equipment: b.equipment, reference: b.reference, handedBy: b.handedBy, receivedAt: b.receivedAt,
       })
       const changes = {}
-      const labels = { department: 'Department', equipment: 'Equipment', reference: 'Reference', handedBy: 'Handed in by' }
+      const labels = { department: 'Department', equipment: 'Equipment', reference: 'Reference', handedBy: 'Handed in by', receivedAt: 'Date received' }
       for (const k of Object.keys(labels)) {
         if ((r.before[k] || null) !== (r.after[k] || null)) changes[labels[k]] = { from: r.before[k] || null, to: r.after[k] || null }
       }

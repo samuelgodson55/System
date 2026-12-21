@@ -16,7 +16,8 @@
  *
  * Everything here expects to run inside withTransaction().
  */
-import { HttpError } from './kits.js'
+import { HttpError, movePieceEvents } from './kits.js'
+import { expandKitEntry } from './kitEntry.js'
 import { isAdmin } from './accounts.js'
 import { recordAudit } from './audit.js'
 import { QTY_EPSILON } from './itemUnits.js'
@@ -177,11 +178,12 @@ export async function retimeLine(client, t, body, user) {
   }
   if (Math.abs(target.getTime() - new Date(t.created_at).getTime()) < 1000) return null
 
+  // the whole entry moves together: a kit return is the set line, its pieces, and any further set / automatic closing line
+  // written in the same save (a plain line, or a piece on its own, is just itself)
+  const entry = await expandKitEntry(client, [t.id])
   const { rows: group } = await client.query(
-    `SELECT * FROM transactions
-     WHERE id = $1 OR parent_txn_id = $1 OR ($2::uuid IS NOT NULL AND (id = $2 OR parent_txn_id = $2))
-     ORDER BY id FOR UPDATE`,
-    [t.id, t.parent_txn_id || null]
+    'SELECT *, created_at::text AS created_at_exact FROM transactions WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+    [entry.ids]
   )
   const ids = group.map((r) => r.id)
   const keys = balanceKeys(group)
@@ -194,6 +196,12 @@ export async function retimeLine(client, t, body, user) {
       : 'UPDATE transactions SET recorded_at = COALESCE(recorded_at, created_at), created_at = $2::timestamptz WHERE id = ANY($1::uuid[])',
     wantsReset ? [ids] : [ids, target.toISOString()]
   )
+
+  // the "set opened" / "repacked" notes of a kit entry move with it (the whole entry shares one moment)
+  const { rows: [moved] } = await client.query('SELECT created_at::text AS at FROM transactions WHERE id = $1', [t.id])
+  for (const kitId of new Set(group.map((r) => r.item_id))) {
+    await movePieceEvents(client, kitId, { lines: group.filter((r) => r.item_id === kitId), to: moved.at })
+  }
 
   for (let i = 0; i < keys.length; i++) {
     const after = await lowestBalance(client, keys[i])

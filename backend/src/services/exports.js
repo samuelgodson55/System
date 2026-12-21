@@ -594,7 +594,7 @@ async function receiptsOverview(p) {
     `SELECT COUNT(*) AS total,
             COUNT(DISTINCT t.item_id) AS items,
             COUNT(*) FILTER (WHERE t.source = 'head_office') AS head_office,
-            COUNT(*) FILTER (WHERE COALESCE(t.source, '') NOT IN ('head_office', 'restocked')) AS vendors,
+            COUNT(*) FILTER (WHERE COALESCE(t.source, '') NOT IN ('head_office', 'restocked', 'department', 'repaired')) AS vendors,
             COUNT(DISTINCT NULLIF(btrim(t.vendor), '')) AS vendor_names,
             to_char(MIN(t.created_at) AT TIME ZONE $1, 'YYYY-MM-DD') AS first_day,
             to_char(MAX(t.created_at) AT TIME ZONE $1, 'YYYY-MM-DD') AS last_day

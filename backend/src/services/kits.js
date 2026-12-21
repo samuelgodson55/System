@@ -21,6 +21,11 @@
  *    replacement as soon as a full set's worth exists (autoRepack); the manual repack
  *    endpoint remains for anything already sitting loose.
  *
+ * Opening a set and repacking pieces issue no ledger line (nothing was issued, returned or
+ *    received), so each is written to kit_piece_events (see recordPieceEvents) for the piece history.
+ *    The note remembers the ledger lines of the save that caused it, so an administrator deleting that
+ *    entry takes the note back too (see retirePieceEvents).
+ *
  * Every function expects to run inside withTransaction().
  */
 
@@ -75,13 +80,15 @@ async function insertTxn(client, t) {
   const { rows } = await client.query(
     `INSERT INTO transactions
      (item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor,
-      recipient, department, notes, performed_by, component_id, parent_txn_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+      recipient, department, notes, performed_by, component_id, parent_txn_id,
+      equipment, reference, counterparty)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
     [
       t.itemId, t.type, t.quantity, t.unitId || null, t.unitQuantity ?? t.quantity,
       t.source || null, t.eventId || null, t.vendor || null,
       t.recipient || null, t.department || null, t.notes || null,
       t.performedBy || 'Unknown', t.componentId || null, t.parentId || null,
+      t.equipment || null, t.reference || null, t.counterparty || null,
     ]
   )
   return rows[0]
@@ -151,11 +158,116 @@ export async function setLooseMany(client, kitId, changes) {
   await client.query('UPDATE items SET updated_at = NOW() WHERE id = $1', [kitId])
 }
 
-async function setSets(client, itemId, delta) {
+export async function setSets(client, itemId, delta) {
   await client.query(
     'UPDATE items SET quantity = quantity + $1, updated_at = NOW() WHERE id = $2',
     [delta, itemId]
   )
+}
+
+/**
+ * Run a write to kit_piece_events that is information only, so it can never be allowed to stop a stock movement: it runs
+ * inside a savepoint, and if it fails (for example the table is missing because the migration has not run yet) only the
+ * note is lost - the stock change that called it still goes through. The failure is logged.
+ */
+async function bestEffortNote(client, what, write) {
+  try {
+    await client.query('SAVEPOINT kit_piece_events')
+    await write()
+    await client.query('RELEASE SAVEPOINT kit_piece_events')
+  } catch (e) {
+    console.error(`Could not ${what} (stock was still updated):`, e.message)
+    try { await client.query('ROLLBACK TO SAVEPOINT kit_piece_events') } catch { /* transaction is unusable anyway */ }
+  }
+}
+
+/**
+ * Note in kit_piece_events that `sets` set(s) were opened or formed, one row per piece (all sharing a batch id).
+ *
+ *  kind      'opened' | 'repacked'
+ *  reason    'issue' | 'fault' | 'return' | 'receive' | 'manual'
+ *  comps     the kit's active components (anything with quantity_per_kit)
+ *  txnIds    ids of the ledger lines written by the same save (none for a manual repack); lets a later delete of that
+ *            entry take the note back (retirePieceEvents)
+ *
+ * An administrator's back-dated entry (app.effective_at) dates the note the same way it dates the ledger line.
+ */
+export async function recordPieceEvents(client, kitId, { kind, reason, sets, comps, performedBy, txnIds }) {
+  if (!(sets > 0) || !comps?.length) return
+  await bestEffortNote(client, 'record the kit piece history', () => client.query(
+    `WITH batch AS (SELECT gen_random_uuid() AS id)
+     INSERT INTO kit_piece_events (kit_id, component_id, kind, reason, sets, quantity, batch_id, performed_by, created_at, txn_ids)
+     SELECT $1, v.id, $2, $3, $4, v.per * $4, batch.id, $5,
+            COALESCE(NULLIF(current_setting('app.effective_at', true), '')::timestamptz, NOW()), $8::uuid[]
+     FROM unnest($6::uuid[], $7::int[]) AS v(id, per), batch`,
+    [kitId, kind, reason || null, sets, performedBy || null, comps.map((c) => c.id), comps.map((c) => c.quantity_per_kit),
+      txnIds?.length ? txnIds : null]
+  ))
+}
+
+/**
+ * Take back the "set opened" / "repacked" notes of ledger entries an administrator has just deleted.
+ *
+ * Deleting an entry puts the shelf back the way it was, so a set that entry had opened closes again (kind 'opened') or a set
+ * that its pieces had completed is opened again (kind 'repacked'); the note of that no longer describes anything that happened.
+ * `sets` is how many sets the reversal actually closed / reopened, so a note is only removed (or reduced, when the entry only
+ * partly closes it) to the extent the shelf really changed: a set that stays open because another entry still needs it keeps
+ * its note. Only notes of the deleted entries are considered, newest first:
+ *   - notes that remember their ledger lines (txn_ids) are matched exactly;
+ *   - notes written before that was recorded are matched on kit, person and the exact moment the lines were saved.
+ * `lines` = the deleted ledger rows ({ id, performed_by, created_at_exact }).
+ */
+export async function retirePieceEvents(client, kitId, { kind, sets, lines }) {
+  if (!(sets > 0) || !lines?.length) return
+  await bestEffortNote(client, 'remove the kit piece history of a deleted entry', async () => {
+    const { rows: batches } = await client.query(
+      `SELECT e.batch_id, MIN(e.sets)::int AS sets
+       FROM kit_piece_events e
+       WHERE e.kit_id = $1 AND e.kind = $2
+         AND (e.txn_ids && $3::uuid[]
+              OR (e.txn_ids IS NULL AND EXISTS (
+                    SELECT 1 FROM unnest($4::text[], $5::timestamptz[]) AS d(by, at)
+                    WHERE d.at = e.created_at AND d.by IS NOT DISTINCT FROM e.performed_by)))
+       GROUP BY e.batch_id
+       ORDER BY MIN(e.created_at) DESC, e.batch_id DESC`,
+      [kitId, kind, lines.map((l) => l.id), lines.map((l) => l.performed_by ?? null), lines.map((l) => l.created_at_exact)]
+    )
+    let left = sets
+    for (const b of batches) {
+      if (left <= 0) break
+      const undone = Math.min(left, b.sets)
+      if (undone === b.sets) {
+        await client.query('DELETE FROM kit_piece_events WHERE kit_id = $1 AND batch_id = $2', [kitId, b.batch_id])
+      } else {
+        // only some of the sets this note describes were closed / reopened: shrink it (quantity = sets x quantity per set)
+        await client.query(
+          'UPDATE kit_piece_events SET quantity = quantity / sets * (sets - $3), sets = sets - $3 WHERE kit_id = $1 AND batch_id = $2',
+          [kitId, b.batch_id, undone]
+        )
+      }
+      left -= undone
+    }
+  })
+}
+
+/**
+ * Move the "set opened" / "repacked" notes of ledger entries to the moment those entries were re-dated to, so the piece history and
+ * the ledger keep agreeing about when things happened. Matches notes the same way retirePieceEvents does (remembered lines, else kit +
+ * person + the exact old moment of the save).
+ * `lines` = the entry's rows as they were BEFORE the change ({ id, performed_by, created_at_exact }); `to` = the new moment, as the
+ * database's own text for it (exact to the microsecond).
+ */
+export async function movePieceEvents(client, kitId, { lines, to }) {
+  if (!lines?.length || !to) return
+  await bestEffortNote(client, 'move the kit piece history of a re-dated entry', () => client.query(
+    `UPDATE kit_piece_events e SET created_at = $2::timestamptz
+     WHERE e.kit_id = $1
+       AND (e.txn_ids && $3::uuid[]
+            OR (e.txn_ids IS NULL AND EXISTS (
+                  SELECT 1 FROM unnest($4::text[], $5::timestamptz[]) AS d(by, at)
+                  WHERE d.at = e.created_at AND d.by IS NOT DISTINCT FROM e.performed_by)))`,
+    [kitId, to, lines.map((l) => l.id), lines.map((l) => l.performed_by ?? null), lines.map((l) => l.created_at_exact)]
+  ))
 }
 
 /* ------------------------------------------------------------------ issue */
@@ -219,6 +331,8 @@ export async function issuePieces(client, p) {
       department: p.department, notes: p.notes, performedBy: p.performedBy,
     }))
   }
+  // noted after the lines exist, so the note can remember them (a delete of this entry then takes it back)
+  if (toOpen > 0) await recordPieceEvents(client, item.id, { kind: 'opened', reason: 'issue', sets: toOpen, comps, performedBy: p.performedBy, txnIds: txns.map((t) => t.id) })
   return { transactions: txns, setsOpened: toOpen }
 }
 
@@ -300,6 +414,7 @@ export async function returnKit(client, p) {
     .filter(Boolean).join(' · ') || null
 
   let parent = null
+  const written = [] // every ledger line of this save (set lines, piece lines, automatic closing lines)
   if (sets) {
     const setSlices = await resolveReturnAttribution(client, item.id, p.recipient, dept, sets, null)
     for (const sl of setSlices) {
@@ -307,6 +422,7 @@ export async function returnKit(client, p) {
         ...common, source: sl.source, eventId: sl.eventId,
         quantity: sl.quantity, unitId: p.unitId, unitQuantity: sl.quantity, notes,
       })
+      written.push(row.id)
       if (!parent) parent = row
     }
   }
@@ -316,11 +432,13 @@ export async function returnKit(client, p) {
     if (!r) continue
     const slices = await resolveReturnAttribution(client, item.id, p.recipient, dept, r, c.id)
     for (const sl of slices) {
-      children.push(await insertTxn(client, {
+      const row = await insertTxn(client, {
         ...common, source: sl.source, eventId: sl.eventId,
         quantity: sl.quantity, componentId: c.id, parentId: parent?.id,
         notes: parent ? null : p.notes,
-      }))
+      })
+      children.push(row)
+      written.push(row.id)
     }
   }
   // If every piece behind a set has come back one by one, the set itself is no longer out.
@@ -338,15 +456,16 @@ export async function returnKit(client, p) {
     if (toClose > 0) {
       const closeSlices = await resolveReturnAttribution(client, item.id, p.recipient, dept, toClose, null)
       for (const sl of closeSlices) {
-        await insertTxn(client, {
+        const closing = await insertTxn(client, {
           ...common, source: sl.source, eventId: sl.eventId,
           quantity: sl.quantity, unitQuantity: sl.quantity,
           notes: 'Auto-closed: all pieces of this set have been returned',
         })
+        written.push(closing.id)
       }
     }
   }
-  const autoRepacked = await autoRepack(client, item.id)
+  const autoRepacked = await autoRepack(client, item.id, { reason: 'return', performedBy: p.performedBy, txnIds: written })
   return { parent, children, complete, missing, autoRepacked }
 }
 
@@ -386,9 +505,11 @@ export async function receivePieces(client, p) {
     txns.push(await insertTxn(client, {
       itemId: item.id, type: 'receive', quantity: k, componentId: id,
       source: p.source, vendor: p.vendor, notes: p.notes, performedBy: p.performedBy,
+      // pieces handed back by a department carry the same details as any other part received from one
+      department: p.department, equipment: p.equipment, reference: p.reference, counterparty: p.counterparty,
     }))
   }
-  const autoRepacked = await autoRepack(client, item.id)
+  const autoRepacked = await autoRepack(client, item.id, { reason: 'receive', performedBy: p.performedBy, txnIds: txns.map((t) => t.id) })
   return { transactions: txns, autoRepacked }
 }
 
@@ -406,7 +527,7 @@ export function repackableSets(comps) {
  * pieces between the "loose" pool and the complete-set count – total pieces never change.
  * Returns how many sets were formed (0 when nothing to do).
  */
-export async function autoRepack(client, itemId) {
+export async function autoRepack(client, itemId, { reason = 'return', performedBy = null, txnIds } = {}) {
   const { rows: comps } = await client.query(
     `SELECT * FROM kit_components WHERE kit_id = $1 AND is_active
      ORDER BY position, name FOR UPDATE`,
@@ -416,11 +537,12 @@ export async function autoRepack(client, itemId) {
   if (n < 1) return 0
   await setSets(client, itemId, n)
   await setLooseMany(client, itemId, comps.map((c) => ({ id: c.id, loose: c.loose_quantity - n * c.quantity_per_kit })))
+  await recordPieceEvents(client, itemId, { kind: 'repacked', reason, sets: n, comps, performedBy, txnIds })
   return n
 }
 
 /** Turn loose pieces back into complete sets. */
-export async function repackKit(client, itemId, requested) {
+export async function repackKit(client, itemId, requested, performedBy = null) {
   const { item, comps } = await lockKit(client, itemId)
   const max = repackableSets(comps)
   if (max < 1) throw bad('There are not enough loose pieces to form a complete set')
@@ -428,6 +550,7 @@ export async function repackKit(client, itemId, requested) {
   if (n > max) throw bad(`Only ${max} complete set(s) can be formed from loose pieces`)
   await setSets(client, item.id, n)
   await setLooseMany(client, item.id, comps.map((c) => ({ id: c.id, loose: c.loose_quantity - n * c.quantity_per_kit })))
+  await recordPieceEvents(client, item.id, { kind: 'repacked', reason: 'manual', sets: n, comps, performedBy })
   return n
 }
 
@@ -586,6 +709,7 @@ export async function syncComponents(client, kitId, list) {
       await client.query('UPDATE kit_components SET is_active=FALSE WHERE id=$1', [c.id])
     } else {
       await client.query('DELETE FROM kit_components WHERE id=$1', [c.id])
+      await client.query('DELETE FROM kit_piece_events WHERE component_id=$1', [c.id]) // no foreign key (see db/schema.js)
     }
   }
   for (const c of input) {

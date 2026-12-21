@@ -325,6 +325,9 @@ router.post('/:filename/restore', async (req, res) => {
             '-d', db.database,
             '-v', 'ON_ERROR_STOP=1',
             '--single-transaction',
+            // a backup made before the kit piece history existed has no DROP for its table; clear it so the restored
+            // database is exactly the backup (a newer backup brings the table back itself; applySchema recreates it)
+            '-c', 'DROP TABLE IF EXISTS kit_piece_events',
             '-f', filepath,
           ],
           { env, timeout: 180000 }
