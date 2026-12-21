@@ -35,17 +35,26 @@ export const round = (n) => Math.round(Number(n) * 10000) / 10000
  * The table of a count as it is exported: column titles, row objects (Excel / CSV) and row arrays (PDF / Excel report).
  * A blind count that is still open exports as a blank count sheet: no system quantities or differences.
  */
-export function stockCountTable(count, lines, reasons) {
+export function stockCountTable(count, lines, reasons, equivalent) {
   const sheet = count.blind && count.status === 'open'
   const done = count.status === 'closed'
+  // Packs-and-pieces text for an item counted in packs ("19 pk 30 pc"), so the file can be checked against the shelf.
+  // `equivalent(line, qty, { signed })` is optional; a column is only added when at least one line has something to show.
+  const eq = (l, qty, opts) => (equivalent && qty !== null && qty !== undefined ? equivalent(l, qty, opts) || '' : '')
+  const withSystem = !sheet && lines.some((l) => eq(l, l.systemQty))
+  const withCounted = lines.some((l) => eq(l, l.counted))
+  const withDiff = !sheet && lines.some((l) => eq(l, l.variance, { signed: true }))
   const objects = lines.map((l) => ({
     SKU: l.sku || '',
     Item: l.name,
     Category: l.category || '',
     Unit: l.unit || '',
     ...(sheet ? {} : { 'System Qty': l.systemQty }),
+    ...(withSystem ? { 'System (packs & pieces)': eq(l, l.systemQty) } : {}),
     'Counted Qty': l.counted ?? (sheet ? '' : 'Not counted'),
+    ...(withCounted ? { 'Counted (packs & pieces)': eq(l, l.counted) } : {}),
     ...(sheet ? {} : { Difference: l.variance ?? '' }),
+    ...(withDiff ? { 'Difference (packs & pieces)': eq(l, l.variance, { signed: true }) } : {}),
     ...(sheet ? {} : { Reason: l.reason ? reasons?.[l.reason]?.label || l.reason : '' }),
     Notes: l.note || '',
     'Counted By': l.countedBy || '',

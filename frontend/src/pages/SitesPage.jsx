@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Pencil, Store, Trash2, Power, ArrowRightLeft, CheckCircle2, Users, Package, Calendar } from 'lucide-react'
 import { api } from '../utils/api'
 import { useAuth } from '../context/AuthContext'
@@ -6,6 +6,12 @@ import { useSite } from '../context/SiteContext'
 import Modal from '../components/Modal'
 import StatusBadge from '../components/StatusBadge'
 import EmptyState from '../components/EmptyState'
+import Pagination from '../components/Pagination'
+import { toPage, useUrlParams } from '../hooks/useUrlParams'
+
+// 6 cards fill the grid evenly (2 columns x 3 rows, or 3 columns x 2 rows) and keep the page short
+const SITES_PER_PAGE = 6
+const URL_DEFAULTS = { page: '1' }
 
 function FormError({ children }) {
   return children ? <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{children}</div> : null
@@ -28,6 +34,9 @@ export default function SitesPage() {
   const dirty = !!dialog && dialog.kind !== 'remove' && JSON.stringify(form) !== baseline
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // the page lives in the address (?page=2) so Back, refresh and shared links keep the place
+  const [urlState, setUrl] = useUrlParams(URL_DEFAULTS)
+  const gridRef = useRef(null)
 
   const load = useCallback(async () => {
     try {
@@ -42,6 +51,15 @@ export default function SitesPage() {
   useEffect(() => {
     load()
   }, [load])
+
+  const totalPages = Math.max(1, Math.ceil(sites.length / SITES_PER_PAGE))
+  // stays valid if the list shrinks (a site deleted on the last page) or the address was edited by hand
+  const page = Math.min(toPage(urlState.page), totalPages)
+  const pagedSites = useMemo(() => sites.slice((page - 1) * SITES_PER_PAGE, page * SITES_PER_PAGE), [sites, page])
+  const goToPage = (p) => {
+    setUrl({ page: p }, { replace: true })
+    gridRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }
 
   if (user?.role !== 'admin') {
     return <div className="card mx-auto max-w-xl p-6 text-sm text-slate-600">Only administrators can manage sites.</div>
@@ -135,8 +153,9 @@ export default function SitesPage() {
           <EmptyState icon={Store} title="No sites" description="Add the first site." />
         </div>
       ) : (
+        <div ref={gridRef} className="scroll-mt-4 space-y-4">
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {sites.map((s) => {
+          {pagedSites.map((s) => {
             const current = s.id === activeSiteId
             const empty = !s.itemCount && !s.eventCount && !s.staffCount
             return (
@@ -206,6 +225,8 @@ export default function SitesPage() {
               </div>
             )
           })}
+        </div>
+        <Pagination page={page} totalPages={totalPages} onPageChange={goToPage} />
         </div>
       )}
 

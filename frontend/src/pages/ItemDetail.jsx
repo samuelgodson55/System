@@ -36,7 +36,10 @@ import { highlightsForTransactionRows } from '../utils/highlight'
 import { transactionsOverview } from '../utils/exportSummary'
 import ExportButton from '../components/ExportButton'
 import ItemFormModal from '../components/ItemFormModal'
-import { hasComponents } from '../utils/kits'
+import { hasComponents, resolvePieceFilter, pieceFilterLabel, removedPieceLabel, PIECE_ALL, PIECE_WHOLE } from '../utils/kits'
+import useKitPieceEvents from '../hooks/useKitPieceEvents'
+import KitPieceEvents from '../components/KitPieceEvents'
+import { useUrlParams } from '../hooks/useUrlParams'
 import { unitsForItem, baseAbbr, fmtQty, stockBreakdown } from '../utils/units'
 import ItemFaultsPanel from '../components/ItemFaultsPanel'
 import ItemCountAdjustments from '../components/ItemCountAdjustments'
@@ -71,8 +74,10 @@ const HISTORY_KEYS = keyMap({
   Vendor: 'details', Notes: 'details', By: 'by',
 })
 
+const URL_DEFAULTS = { piece: PIECE_ALL }
 const KIT_PAGE_SIZE = 10
 const HISTORY_PAGE_SIZE = 10
+const PIECE_EVENTS_PAGE_SIZE = 10
 const EXPORT_CHUNK = 2000
 
 export default function ItemDetail() {
@@ -83,7 +88,9 @@ export default function ItemDetail() {
   const { isAdmin, canManage: canManageHold, canOperateStock } = usePermissions()
   const { items, getUnit, unitFactor, events, deleteItem, deleteTransaction, units, repackKit, loading: inventoryLoading } =
     useInventory()
-  const [pieceFilter, setPieceFilter] = useState('all') // history filter for kits
+  // Which piece's history is shown (kits). Kept in the address bar (?piece=…) so a piece's history can be
+  // bookmarked, shared and survives a refresh; resolvePieceFilter() ignores anything that is not in this kit.
+  const [urlParams, setUrlParams] = useUrlParams(URL_DEFAULTS)
   const [repackError, setRepackError] = useState('')
   const [repacking, setRepacking] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
@@ -107,15 +114,38 @@ export default function ItemDetail() {
   // Anything that changes what is in store (sets, loose pieces, pieces out) must reload the history
   const stamp = `${item?.updatedAt || ''}:${item?.quantity ?? ''}:${item?.loosePieces ?? ''}:${item?.piecesOut ?? ''}`
   const isKit = hasComponents(item)
+  // "Sets opened & repacked" (no ledger line, so read from its own endpoint). The same read also tells us which pieces were
+  // removed from the kit but kept their history, so their history can still be picked.
+  const [eventsPage, setEventsPage] = useState(1)
+  const [eventsPiece, setEventsPiece] = useState('') // the piece the list below was last asked for
+  const pieceEvents = useKitPieceEvents({ itemId: id, enabled: isKit, piece: eventsPiece, page: eventsPage, pageSize: PIECE_EVENTS_PAGE_SIZE, stamp })
+  const removedPieces = pieceEvents.removedPieces
+  const pieceFilter = isKit ? resolvePieceFilter(urlParams.piece, item.components, removedPieces) : PIECE_ALL
+  const pieceFiltered = pieceFilter !== PIECE_ALL
+  const filteredPiece = item?.components?.find((c) => c.id === pieceFilter) || null // set only when ONE piece is chosen
+  const removedPiece = removedPieces.find((c) => c.id === pieceFilter) || null // ... or ONE piece that is no longer in the kit
+  const setPieceFilter = (value, opts = { replace: true }) => setUrlParams({ piece: value }, opts)
+  // "History" button on a piece row: filter to that piece and bring the history into view
+  const showPieceHistory = (componentId) => {
+    setPieceFilter(componentId, { replace: false })
+    requestAnimationFrame(() => document.getElementById('item-history')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
 
   // Another item or another piece filter starts again from the first page
   useEffect(() => {
     setHistoryPage(1)
     setKitPage(1)
     setKitSearch('')
-    setPieceFilter('all')
   }, [id])
   useEffect(() => setHistoryPage(1), [pieceFilter])
+  // the opened / repacked list follows the chosen piece ('all' and 'whole kit' both show the kit-level lines)
+  useEffect(() => {
+    setEventsPiece(pieceFilter === PIECE_ALL || pieceFilter === PIECE_WHOLE ? '' : pieceFilter)
+    setEventsPage(1)
+  }, [pieceFilter, id])
+  useEffect(() => {
+    if (pieceEvents.lastPage) setEventsPage(pieceEvents.lastPage)
+  }, [pieceEvents.lastPage])
   useEffect(() => setSelected(new Set()), [id, historyPage, pieceFilter])
   useEffect(() => setKitPage(1), [kitSearch])
 
@@ -237,28 +267,35 @@ export default function ItemDetail() {
     }
   }
 
-  /** Admin: remove a ledger line and reverse its effect on stock. Kit lines are refused by the server. */
+  /**
+   * Admin: remove a ledger line and reverse its effect on stock. A kit line is removed together with the rest of its entry
+   * (the set line and its pieces); the server refuses what it cannot reverse safely and says why.
+   */
   const handleDeleteTxn = async (t) => {
     const isKitLine = item.itemType === 'kit' || t.componentId || t.parentTxnId
-    if (isKitLine) {
-      toast.error('Kit transactions cannot be deleted – record a correcting transaction instead.')
-      return
-    }
     const unit = getUnit(t.unitId)
-    const qty = `${t.unitQuantity} ${unit?.abbreviation || ''}`.trim()
+    const qty = isKitLine
+      ? `${t.unitQuantity ?? t.quantity} ${t.componentId ? 'pcs' : Number(t.quantity) === 1 ? 'set' : 'sets'}`
+      : `${t.unitQuantity} ${unit?.abbreviation || ''}`.trim()
     const ok = await confirm({
       title: `Delete this ${t.type}?`,
-      message: `This removes the ${t.type} of ${qty} from the history and puts the stock back where it was before this entry. The audit log keeps a record of the deletion. This cannot be undone from the screen – if you only need to fix a name, department or note, use Edit details instead.`,
+      message: isKitLine
+        ? `This removes the ${t.type} of ${qty} from the history and puts the sets and pieces back where they were before this entry. If it was saved together with other lines (a whole kit and its pieces), those lines are removed with it, together with any “set opened / repacked” note they caused. The audit log keeps a record of the deletion. This cannot be undone from the screen – if you only need to fix a name, department or note, use Edit details instead.`
+        : `This removes the ${t.type} of ${qty} from the history and puts the stock back where it was before this entry. The audit log keeps a record of the deletion. This cannot be undone from the screen – if you only need to fix a name, department or note, use Edit details instead.`,
       confirmLabel: 'Delete entry',
       tone: 'danger',
     })
     if (!ok) return
     setTxnActionBusy(t.id)
     try {
-      await deleteTransaction(t.id, item.id)
+      const result = await deleteTransaction(t.id, item.id)
+      const gone = new Set(result?.deletedIds?.length ? result.deletedIds : [t.id])
       // Force history reload even if stock numbers did not change (e.g. edge cases)
-      setHistory((h) => ({ ...h, rows: h.rows.filter((r) => r.id !== t.id), total: Math.max(0, h.total - 1) }))
-      toast.success(`Deleted the ${t.type}; stock was corrected.`)
+      setHistory((h) => {
+        const rows = h.rows.filter((r) => !gone.has(r.id))
+        return { ...h, rows, total: Math.max(0, h.total - (h.rows.length - rows.length)) }
+      })
+      toast.success(gone.size > 1 ? `Deleted the ${t.type} and its ${gone.size - 1} related line${gone.size === 2 ? '' : 's'}; stock was corrected.` : `Deleted the ${t.type}; stock was corrected.`)
     } catch (err) {
       toast.error(err.message || 'Could not delete that entry')
     } finally {
@@ -299,13 +336,13 @@ export default function ItemDetail() {
       toDate: exportTo,
       prefiltered: true,
       highlights: highlightsForTransactionRows(Object.keys(data[0]), data.map((r) => Object.values(r))),
-      title: `History - ${item.name}`,
+      title: `History - ${item.name}${pieceFiltered ? ` - ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}` : ''}`,
       summary: [
         { label: 'SKU', value: item.sku },
         { label: 'Category', value: item.category },
         ...transactionsOverview(filterByDateRange(all, 'createdAt', exportFrom, exportTo)),
       ],
-      filters: [`Item: ${item.name} (${item.sku})`],
+      filters: [`Item: ${item.name} (${item.sku})`, ...(pieceFiltered ? [`Piece: ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}`] : [])],
     })
   }
 
@@ -337,7 +374,7 @@ export default function ItemDetail() {
     })
     const { headers, rows } = keepShown(allHeaders, allRows, HISTORY_KEYS, hcols.show) // only the columns switched on
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
-    return write(`History — ${item.name}`, headers, rows, `history_${item.sku}`, {
+    return write(`History — ${item.name}${pieceFiltered ? ` — ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}` : ''}`, headers, rows, `history_${item.sku}`, {
       fromDate: exportFrom,
       toDate: exportTo,
       highlights: highlightsForTransactionRows(headers, rows),
@@ -346,7 +383,7 @@ export default function ItemDetail() {
         { label: 'Category', value: item.category },
         ...transactionsOverview(list),
       ],
-      filters: [`Item: ${item.name} (${item.sku})`],
+      filters: [`Item: ${item.name} (${item.sku})`, ...(pieceFiltered ? [`Piece: ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}`] : [])],
     })
   }
 
@@ -591,11 +628,12 @@ export default function ItemDetail() {
                   <th className="px-4 py-3 text-right font-medium">Loose</th>
                   <th className="px-4 py-3 text-right font-medium">Issued out</th>
                   <th className="px-4 py-3 font-medium">Notes</th>
+                  <th className="px-4 py-3 text-right font-medium" aria-label="History"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {kitRows.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50">
+                  <tr key={c.id} className={c.id === pieceFilter ? 'bg-primary-50/60' : 'hover:bg-slate-50'}>
                     <td className="px-4 py-2.5">
                       {!canOperateStock || item.issueHeld ? (
                         <span className="font-medium text-slate-700" title={item.issueHeld ? "On hold – can't be issued" : undefined}>{c.name}</span>
@@ -623,11 +661,23 @@ export default function ItemDetail() {
                       {c.outstanding}
                     </td>
                     <td className="px-4 py-2.5 text-slate-500">{c.notes || ''}</td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-700 hover:bg-primary-50"
+                        title={`See every issue, return and receipt of ${c.name}`}
+                        aria-label={`History of ${c.name}`}
+                        aria-pressed={c.id === pieceFilter}
+                        onClick={() => showPieceHistory(c.id)}
+                      >
+                        <History className="h-3.5 w-3.5" /> History
+                      </button>
+                    </td>
                   </tr>
                 ))}
                 {kitRows.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">
+                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-400">
                       No pieces match “{kitSearch}”
                     </td>
                   </tr>
@@ -641,8 +691,8 @@ export default function ItemDetail() {
         </div>
       )}
 
-      <ItemFaultsPanel item={item} />
-      <ItemCountAdjustments itemId={item.id} />
+      <ItemFaultsPanel key={`faults-${item.baseUnitId}`} item={item} pieceFilter={pieceFilter} removedPieces={removedPieces} />
+      <ItemCountAdjustments key={`adjustments-${item.baseUnitId}`} itemId={item.id} />
 
       <div className={`card p-5 ${item.itemType === 'kit' ? 'hidden' : ''}`}>
         <h2 className="mb-3 font-semibold">Unit Conversions</h2>
@@ -661,7 +711,7 @@ export default function ItemDetail() {
         </div>
       </div>
 
-      <div className="card">
+      <div id="item-history" className="card scroll-mt-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <h2 className="font-semibold">Issuance, Receiving & Returns History</h2>
           <div className="flex flex-wrap items-center gap-2">
@@ -677,6 +727,9 @@ export default function ItemDetail() {
                 {item.components.map((c) => (
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
+                {removedPieces.map((c) => (
+                  <option key={c.id} value={c.id}>{removedPieceLabel(c)}</option>
+                ))}
               </Select>
             )}
             <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={HISTORY_COLUMNS.filter((c) => c.key !== 'piece' || isKit)} visible={hcols.visible} onChange={hcols.setVisible} onReset={hcols.reset} onSelectAll={hcols.selectAll} />
@@ -684,12 +737,40 @@ export default function ItemDetail() {
           </div>
         </div>
 
+        {isKit && pieceFiltered && (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-primary-100 bg-primary-50 px-5 py-3 text-sm" role="status">
+            <div className="min-w-0">
+              <p className="text-primary-900">
+                Showing history for <strong>{pieceFilterLabel(pieceFilter, item.components, removedPieces)}</strong>
+                {!historyLoading && !historyError && (
+                  <span className="text-primary-700"> · {history.total} {history.total === 1 ? 'entry' : 'entries'}</span>
+                )}
+              </p>
+              {filteredPiece ? (
+                <p className="mt-0.5 text-xs text-primary-800/80">
+                  {filteredPiece.quantityPerKit} per set · {filteredPiece.available} in store
+                  {filteredPiece.loose > 0 ? ` (${filteredPiece.loose} loose)` : ''} · {filteredPiece.outstanding} issued out
+                </p>
+              ) : removedPiece ? (
+                <p className="mt-0.5 text-xs text-primary-800/80">This piece was removed from the kit. Its history is kept.</p>
+              ) : (
+                <p className="mt-0.5 text-xs text-primary-800/80">Complete-set movements only; single pieces are left out.</p>
+              )}
+            </div>
+            <button type="button" className="btn-secondary text-xs" onClick={() => setPieceFilter(PIECE_ALL)}>
+              <X className="h-3.5 w-3.5" /> Show all pieces
+            </button>
+          </div>
+        )}
+
         {historyError ? (
           <p className="px-5 py-10 text-center text-sm text-red-600">{historyError}</p>
         ) : txns.length === 0 && historyLoading ? (
           <RowsSkeleton rows={5} label="Loading history" />
         ) : txns.length === 0 ? (
-          <p className="px-5 py-10 text-center text-sm text-slate-400">No transactions yet</p>
+          <p className="px-5 py-10 text-center text-sm text-slate-400">
+            {pieceFiltered ? 'Nothing has been issued, returned or received for this selection yet' : 'No transactions yet'}
+          </p>
         ) : (
           <div className="overflow-x-auto">
             {isAdmin && selectedRows.length > 0 && (
@@ -778,7 +859,18 @@ export default function ItemDetail() {
                       {isKit && hcols.show('piece') && (
                         <td className={`px-4 py-3 ${t.componentId ? 'text-slate-600' : 'font-medium'}`}>
                           {t.componentId && t.parentTxnId && <span className="mr-1 text-slate-300">↳</span>}
-                          {pieceLabel(t)}
+                          {t.componentId && pieceFilter !== t.componentId ? (
+                            <button
+                              type="button"
+                              className="text-left hover:text-primary-700 hover:underline"
+                              title="Show only this piece's history"
+                              onClick={() => setPieceFilter(t.componentId)}
+                            >
+                              {pieceLabel(t)}
+                            </button>
+                          ) : (
+                            pieceLabel(t)
+                          )}
                         </td>
                       )}
                       <td className="px-4 py-3 text-right font-medium tabular-nums">
@@ -854,18 +946,16 @@ export default function ItemDetail() {
                             >
                               <Pencil className="h-4 w-4" />
                             </button>
-                            {!isKitLine && (
-                              <button
-                                type="button"
-                                className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
-                                title="Delete entry (stock corrected)"
-                                aria-label="Delete entry"
-                                disabled={busy}
-                                onClick={() => handleDeleteTxn(t)}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="rounded-md p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700"
+                              title={isKitLine ? 'Delete entry (sets and pieces put back)' : 'Delete entry (stock corrected)'}
+                              aria-label="Delete entry"
+                              disabled={busy}
+                              onClick={() => handleDeleteTxn(t)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
                           </div>
                         </td>
                       )}
@@ -882,6 +972,15 @@ export default function ItemDetail() {
           </div>
         )}
       </div>
+      {isKit && (
+        <KitPieceEvents
+          data={pieceEvents}
+          pieceLabel={pieceFiltered && pieceFilter !== PIECE_WHOLE ? pieceFilterLabel(pieceFilter, item.components, removedPieces) : ''}
+          page={eventsPage}
+          pageSize={PIECE_EVENTS_PAGE_SIZE}
+          onPageChange={setEventsPage}
+        />
+      )}
       <IssueHoldModal open={canManageHold && holdOpen} onClose={() => setHoldOpen(false)} item={item} />
       <ItemFormModal open={isAdmin && editOpen} onClose={() => setEditOpen(false)} item={item} />
       {isAdmin && moveLines && (

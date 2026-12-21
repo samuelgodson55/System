@@ -11,6 +11,8 @@ import { stockCountOverview } from '../utils/exportSummary'
 import ExportButton from '../components/ExportButton'
 import { toast } from '../utils/toast'
 import SearchBar from '../components/SearchBar'
+import { useInventory } from '../context/InventoryContext'
+import { countableEquivalent } from '../utils/qtyDisplay'
 import { STATUS_LABEL, STATUS_STYLE, dayLabel, fmtVar, reasonProblem, round, stockCountTable, summariseLines } from '../utils/stockCount'
 
 const FILTERS = [
@@ -36,7 +38,7 @@ function focusNext(e) {
  * One item. It owns what is being typed, so typing only re-draws this row (not the whole sheet), and it is memoised so
  * a save elsewhere does not re-draw it either.
  */
-const CountRow = memo(function CountRow({ line: l, status, hideVar, canCount, canApprove, reasons, onSave }) {
+const CountRow = memo(function CountRow({ line: l, item, units, status, hideVar, canCount, canApprove, reasons, onSave }) {
   const [draft, setDraft] = useState(undefined)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
@@ -63,6 +65,12 @@ const CountRow = memo(function CountRow({ line: l, status, hideVar, canCount, ca
   }
 
   const editable = canCount && !!l.itemId
+  // packs and pieces for items counted in packs ("19 pk 30 pc"), so a count can be matched against what is on the shelf
+  const eq = (qty, opts) => (item ? countableEquivalent(qty, item, units, opts) : '')
+  const typed = draft !== undefined && draft.trim() !== '' && Number.isFinite(Number(draft)) ? Number(draft) : null
+  const countedEq = typed !== null ? eq(typed) : l.counted === null || l.counted === undefined ? '' : eq(l.counted)
+  const systemEq = hideVar || l.systemQty === null || l.systemQty === undefined ? '' : eq(l.systemQty)
+  const varianceEq = hideVar || !l.variance ? '' : eq(l.variance, { signed: true })
   const value = draft !== undefined ? draft : l.counted ?? ''
   const reviewEdit = !hideVar && l.variance && status === 'submitted' && canApprove
   // a likely typing slip (e.g. 100000 instead of 96): at least 10 units and more than half of what the system holds
@@ -80,7 +88,7 @@ const CountRow = memo(function CountRow({ line: l, status, hideVar, canCount, ca
         {err && <p role="alert" className="text-xs text-red-600">{err}</p>}
       </td>
       <td className="px-4 py-2.5 text-slate-500">{l.unit}</td>
-      {!hideVar && <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">{round(l.systemQty)}</td>}
+      {!hideVar && <td className="px-4 py-2.5 text-right tabular-nums text-slate-600">{round(l.systemQty)}{systemEq && <p className="text-xs text-slate-500">= {systemEq}</p>}</td>}
       <td className="px-4 py-2.5 text-right">
         {editable ? (
           <input
@@ -97,10 +105,12 @@ const CountRow = memo(function CountRow({ line: l, status, hideVar, canCount, ca
         ) : (
           <span className="tabular-nums">{l.counted === null ? <span className="text-slate-400">Not counted</span> : round(l.counted)}</span>
         )}
+        {countedEq && <p className="text-xs tabular-nums text-slate-500">= {countedEq}</p>}
       </td>
       {!hideVar && (
         <td className={`px-4 py-2.5 text-right font-medium tabular-nums ${l.variance < 0 ? 'text-red-600' : l.variance > 0 ? 'text-blue-600' : 'text-slate-400'}`}>
           {l.variance === null ? '' : l.variance === 0 ? '✓' : fmtVar(l.variance)}
+          {varianceEq && <p className="text-xs font-normal">= {varianceEq}</p>}
         </td>
       )}
       {!hideVar && (
@@ -137,6 +147,8 @@ export default function StockCountDetail() {
   const { id } = useParams()
   const confirm = useConfirm()
   const { canManage: canApprove, canOperateStock } = usePermissions()
+  const { items, units } = useInventory()
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
   const [data, setData] = useState(null)
   const [reasons, setReasons] = useState({})
   const [error, setError] = useState('')
@@ -237,7 +249,7 @@ export default function StockCountDetail() {
   // Returns an error text (kept in the dialog) or nothing.
   const handleExport = (fmt) => {
     if (lines.length === 0) return 'There is nothing to export.'
-    const { headers, objects, rows, sheet } = stockCountTable(count, lines, reasons)
+    const { headers, objects, rows, sheet } = stockCountTable(count, lines, reasons, (l, qty, opts) => countableEquivalent(qty, itemsById.get(l.itemId), units, opts))
     const options = {
       highlights: highlightsForStockCount(headers, rows),
       summary: stockCountOverview(count, lines, { hideVariance: sheet }),
@@ -370,7 +382,7 @@ export default function StockCountDetail() {
             <tbody>
               {shown.length === 0 && <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">Nothing matches.</td></tr>}
               {visible.map((l) => (
-                <CountRow key={l.id} line={l} status={status} hideVar={hideVar} canCount={canCount} canApprove={canApprove} reasons={reasons} onSave={saveLine} />
+                <CountRow key={l.id} line={l} item={itemsById.get(l.itemId)} units={units} status={status} hideVar={hideVar} canCount={canCount} canApprove={canApprove} reasons={reasons} onSave={saveLine} />
               ))}
             </tbody>
           </table>

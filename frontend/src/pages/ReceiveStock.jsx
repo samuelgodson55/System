@@ -76,8 +76,7 @@ export default function ReceiveStock() {
 
   const handleSelect = (item) => {
     setSelectedItem(item)
-    // kits cannot be received "from a department" (that source is for recovered parts)
-    setForm((f) => ({ ...f, unitId: defaultUnitId(item, units), source: item.itemType === 'kit' && f.source === 'department' ? 'vendor' : f.source }))
+    setForm((f) => ({ ...f, unitId: defaultUnitId(item, units) }))
     setMode('whole')
     setPieceQty({})
     setPieceFilter('')
@@ -148,6 +147,9 @@ export default function ReceiveStock() {
           lines,
           source: form.source,
           vendor: form.source === 'vendor' ? form.vendor : undefined,
+          ...(form.source === 'department'
+            ? { department: form.department, equipment: form.equipment, reference: form.reference, handedBy: form.handedBy }
+            : {}),
           notes: form.notes,
           ...occurredFields(when),
         })
@@ -159,9 +161,11 @@ export default function ReceiveStock() {
       toast.success(
         <>
           Received <strong>{lines.reduce((n, l) => n + l.quantity, 0)} loose piece(s)</strong> of <strong>{selectedItem.name}</strong>
+          {form.source === 'department' && <> from {form.department.trim()}</>}
         </>
       )
-      setForm({ ...EMPTY_FORM })
+      // a repair usually brings back several parts: keep "from a department" and the department for the next one
+      setForm(form.source === 'department' ? { ...EMPTY_FORM, source: 'department', department: form.department } : { ...EMPTY_FORM })
       setPieceQty({})
       setSelectedItem(null)
       setSearch('')
@@ -228,11 +232,13 @@ export default function ReceiveStock() {
   // "Receive again" on a history row: pick that item and pre-fill where it last came from
   const handleReceiveAgain = (item, txn) => {
     handleSelect(item)
+    const fromDept = txn.source === 'department'
+    if (item.itemType === 'kit' && txn.componentId) setMode('pieces') // the same kind of receipt again: pieces stay pieces
     setForm((f) => ({
       ...f,
-      source: txn.source === 'head_office' ? 'head_office' : txn.source === 'department' ? 'department' : 'vendor',
+      source: txn.source === 'head_office' ? 'head_office' : fromDept ? 'department' : 'vendor',
       vendor: txn.source === 'vendor' || !txn.source ? txn.vendor || '' : '',
-      department: txn.source === 'department' ? txn.department || '' : '',
+      department: fromDept ? txn.department || '' : '',
       equipment: '',
       reference: '',
       handedBy: '',
@@ -441,7 +447,7 @@ export default function ReceiveStock() {
           <div>
             <label className="mb-1 block text-sm font-medium">Source</label>
             <div className="flex flex-wrap gap-3">
-              {(selectedItem.itemType === 'kit' ? ['vendor', 'head_office'] : ['vendor', 'head_office', 'department']).map((s) => (
+              {['vendor', 'head_office', 'department'].map((s) => (
                 <label
                   key={s}
                   className={`flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-3 text-sm font-medium transition-colors ${
@@ -476,16 +482,18 @@ export default function ReceiveStock() {
             </div>
           )}
 
-          {form.source === 'department' && selectedItem.itemType !== 'kit' && (
+          {form.source === 'department' && (
             <DepartmentReceiptFields
               value={form}
               onChange={(patch) => { setForm((f) => ({ ...f, ...patch })); if ('department' in patch) clear('department') }}
               errors={errors}
               departments={departmentNames}
               note={
-                categoryRecords.length > 0 && !isTrackedCategory(categoryRecords, selectedItem.category)
-                  ? `“${selectedItem.name}” is not in a recovered-parts category, so it will not appear in the Recovered Parts register.`
-                  : undefined
+                selectedItem.itemType === 'kit'
+                  ? `Kits are not assessed in the Recovered Parts register. This receipt is listed under Recovered Parts → Kits & pieces with the department, equipment and reference.${isKit && mode === 'pieces' ? ' Pieces join the kit’s loose pieces and snap into complete sets when a full set exists.' : ''} If the kit is on hold, nothing in it can be issued.`
+                  : categoryRecords.length > 0 && !isTrackedCategory(categoryRecords, selectedItem.category)
+                    ? `“${selectedItem.name}” is not in a recovered-parts category, so it will not appear in the Recovered Parts register.`
+                    : undefined
               }
             />
           )}

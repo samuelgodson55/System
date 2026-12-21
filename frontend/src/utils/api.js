@@ -1,3 +1,4 @@
+import { UNITS_CHANGED_EVENT, isUnitsChanged, adoptEpoch } from './unitsEpoch'
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
 // A rejected login token ends the session. The app (AuthContext) listens for this event, signs out in place
@@ -33,6 +34,19 @@ export const setActiveSiteId = (id) => {
     /* storage unavailable: the server falls back to the default site */
   }
 }
+
+// The units version this screen was loaded with. Sent with every change so a screen that predates an administrator's unit
+// conversion is stopped (and reloaded) instead of writing numbers in the old unit. null = not known, nothing is sent.
+let unitsEpoch = null
+export const setUnitsEpoch = (v) => { unitsEpoch = v === undefined || v === null ? null : String(v) }
+export const getUnitsEpochSent = () => unitsEpoch
+/** Called with the version the server returns after THIS browser converted an item. */
+export function adoptUnitsEpoch(incoming) {
+  const r = adoptEpoch(unitsEpoch, incoming)
+  unitsEpoch = r.epoch
+  if (r.reload && typeof window !== 'undefined') window.dispatchEvent(new Event(UNITS_CHANGED_EVENT))
+}
+
 const siteHeader = () => {
   const id = getActiveSiteId()
   return id ? { 'X-Site-Id': id } : {}
@@ -52,6 +66,9 @@ async function request(path, options = {}) {
   }
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
+  // every change says which units version this screen was loaded with (reads and sign-in do not need it)
+  const method = String(options.method || 'GET').toUpperCase()
+  if (unitsEpoch !== null && method !== 'GET' && method !== 'HEAD' && !path.startsWith('/auth/')) headers['X-Units-Epoch'] = unitsEpoch
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), isLongPath(path) ? LONG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
@@ -71,6 +88,8 @@ async function request(path, options = {}) {
   if (!res.ok) {
     // Session expired / token rejected: sign out instead of failing every request
     if (res.status === 401 && !path.startsWith('/auth/login')) expireSession()
+    // this screen predates an administrator's unit conversion: have the app reload its data (the caller still shows the message)
+    if (isUnitsChanged(res.status, data) && typeof window !== 'undefined') window.dispatchEvent(new Event(UNITS_CHANGED_EVENT))
     const err = new Error(data.error || res.statusText || 'Request failed')
     err.status = res.status
     // machine-readable details (e.g. code 'RECIPIENT_EXISTS' + the existing record) for callers that offer a merge
@@ -168,9 +187,12 @@ export const api = {
   getReplacedPartsSummary: () => request('/replaced-parts/summary'),
   getReplacedPartsDepartments: () => request('/replaced-parts/departments'),
   getReplacedPartsCleared: (params = {}) => request(`/replaced-parts/cleared${qs(params)}`),
+  getReplacedKitReceipts: (params = {}) => request(`/replaced-parts/kit-receipts${qs(params)}`),
   disposeReplacedParts: (data) => request('/replaced-parts/dispose', { method: 'POST', body: JSON.stringify(data) }),
   reissueReplacedParts: (data) => request('/replaced-parts/reissue', { method: 'POST', body: JSON.stringify(data) }),
   assessReplacedParts: (data) => request('/replaced-parts/assess', { method: 'POST', body: JSON.stringify(data) }),
+  assessReplacedKits: (data) => request('/replaced-parts/assess-kits', { method: 'POST', body: JSON.stringify(data) }),
+  reissueReplacedKits: (data) => request('/replaced-parts/reissue-kits', { method: 'POST', body: JSON.stringify(data) }),
   getReplacedPartsRepairs: () => request('/replaced-parts/repairs'),
   returnReplacedPartsRepair: (id, data) => request(`/replaced-parts/repairs/${id}/return`, { method: 'POST', body: JSON.stringify(data) }),
   completeReplacedRecords: (data) => request('/replaced-parts/complete', { method: 'POST', body: JSON.stringify(data) }),
@@ -188,11 +210,16 @@ export const api = {
   mergePeople: (data) => request('/recipients/merge', { method: 'POST', body: JSON.stringify(data) }),
   updateRecipient: (id, data) => request(`/recipients/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   getItem: (id) => request(`/items/${id}`),
+  // kit piece history that has no ledger line (set opened / loose pieces repacked) + pieces removed from the kit
+  getKitPieceEvents: (id, params = {}) => request(`/items/${id}/piece-events${qs(params)}`),
   createItem: (data) => request('/items', { method: 'POST', body: JSON.stringify(data) }),
   updateItem: (id, data) => request(`/items/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   // mode: 'hold' | 'release' | 'inherit' (follow the category)
   setItemIssueHold: (id, mode, reason) =>
     request(`/items/${id}/issue-hold`, { method: 'PUT', body: JSON.stringify({ mode, reason }) }),
+  // Admin: count an item that already has history in another unit; every past quantity is converted (dryRun previews it)
+  getUnitsEpoch: () => request('/units/epoch'),
+  changeItemBaseUnit: (id, body) => request(`/items/${id}/change-base-unit`, { method: 'POST', body: JSON.stringify(body) }),
   deleteItem: (id) => request(`/items/${id}`, { method: 'DELETE' }),
 
   getUnits: () => request('/units'),

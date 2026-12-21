@@ -56,3 +56,14 @@ export function isTrackedCategory(categoryRecords, name) {
 
 /** "Gen 3 · WO-1042": the repair details of a receipt on one line. */
 export const detailsLine = (b) => [b.equipment, b.reference && `Ref ${b.reference}`].filter(Boolean).join(' · ')
+
+/**
+ * How many sets / pieces of a "Kits & pieces" record can be reissued now (the server enforces the same rule): the part of it a manager
+ * assessed as reusable and has not been reissued yet, never more than the complete sets in store for a set record, and nothing while the
+ * kit itself is on hold. (A loose-piece record may also open a complete set; the server checks the stock.)
+ */
+export function kitReissuable(entry) {
+  if (!entry || entry.itemHold) return 0
+  const reuse = Number(entry.conditions?.reuse) || 0
+  return Math.max(0, Math.floor(entry.isPiece ? reuse : Math.min(reuse, Number(entry.inStore) || 0)))
+}

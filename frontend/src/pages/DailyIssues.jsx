@@ -20,6 +20,9 @@ import { makeMatcher } from '../utils/search'
 import DateInput from '../components/DateInput'
 import ColumnPicker from '../components/ColumnPicker'
 import { useColumnChoice } from '../hooks/useColumnChoice'
+import { useInventory } from '../context/InventoryContext'
+import { countableEquivalent } from '../utils/qtyDisplay'
+import { fmtQty } from '../utils/units'
 
 const ISSUES_PER_PAGE = 15
 const TOTALS_PER_PAGE = 10
@@ -28,6 +31,7 @@ const TOTALS_PER_PAGE = 10
 const COLUMNS = [
   { key: 'time', label: 'Time' },
   { key: 'item', label: 'Item', locked: true },
+  { key: 'type', label: 'Stock type' },
   { key: 'qty', label: 'Qty' },
   { key: 'person', label: 'Recipient / returned by' },
   { key: 'department', label: 'Department' },
@@ -38,11 +42,20 @@ const COLUMNS = [
 
 // export column -> "Show columns" switch (columns without one are always exported)
 const DAILY_KEYS = keyMap({
-  Time: 'time', Quantity: 'qty', Qty: 'qty', Unit: 'qty', 'Quantity (base units)': 'qty', Recipient: 'person', Department: 'department',
+  Time: 'time', 'Stock Type': 'type', Quantity: 'qty', Qty: 'qty', Unit: 'qty', 'Quantity (base units)': 'qty', Recipient: 'person', Department: 'department',
   Event: 'source', 'Event / Source': 'source', 'Issued By': 'by', 'Recorded By': 'by', 'Issued / Returned By': 'by', 'Returned By': 'person', Notes: 'notes',
 })
 
 const toISODate = (d) => format(d, 'yyyy-MM-dd')
+// On-screen version of qtyLabel: base-unit figures rounded to the 4 stored decimals (0.33333333 -> 0.3333).
+// Display only - exports keep using qtyLabel.
+function qtyShown(e) {
+  if (e.itemType === 'kit') return qtyLabel(e)
+  const unit = e.unitAbbr ? ` ${e.unitAbbr}` : ''
+  const base = e.baseUnitAbbr ? ` ${e.baseUnitAbbr}` : ''
+  const main = `${fmtQty(e.unitQuantity)}${unit}`
+  return e.unitId && e.unitQuantity !== e.quantity ? `${main} (= ${fmtQty(e.quantity)}${base})` : main
+}
 // "5 pk" — and when issued in a non-base unit, the base-unit equivalent too
 function qtyLabel(e) {
   if (e.itemType === 'kit') {
@@ -54,6 +67,10 @@ function qtyLabel(e) {
   const main = `${e.unitQuantity}${unit}`
   return e.unitId && e.unitQuantity !== e.quantity ? `${main} (= ${e.quantity}${base})` : main
 }
+
+// Stock type of a line: a kit piece issued on its own is a "Kit piece", otherwise the item's own type
+const typeStatus = (e) => (e.componentId ? 'component' : e.itemType || '')
+const typeText = (e) => ({ consumable: 'Consumable', reusable: 'Reusable', kit: 'Kit', component: 'Kit piece' })[typeStatus(e)] || ''
 
 // "Flat bit (80-in-1 Kit)" for a piece issued on its own, otherwise the item name
 const entryName = (e) => (e.componentName ? `${e.componentName} (${e.itemName})` : e.itemName)
@@ -88,6 +105,10 @@ function mergeIssuesAndReturns(issueLines, returnLines) {
 
 export default function DailyIssues() {
   const cols = useColumnChoice('daily_issues', COLUMNS)
+  const { items, units } = useInventory()
+  const itemsById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items])
+  // "2 pc" for 0.0417 pk: the countable equivalent of a base-unit quantity (blank for kit pieces / whole packs / no smaller unit)
+  const equivalent = (r, qty) => (r.itemType === 'kit' || r.itemType === 'component' ? '' : countableEquivalent(qty, itemsById.get(r.itemId), units))
   const today = toISODate(new Date())
   // the day being viewed is in the address (?date=2026-03-14) so a day's issues can be linked to
   const [urlState, setUrl] = useUrlParams({ date: '' })
@@ -252,6 +273,13 @@ export default function DailyIssues() {
     [visibleTotals, totalsQuery]
   )
 
+  // the pieces equivalent of the matched total only makes sense when every match is the same item
+  const matchEquivalent = useMemo(() => {
+    if (!matchTotal || visibleTotals.length === 0) return ''
+    const first = visibleTotals[0]
+    return visibleTotals.every((r) => r.itemId === first.itemId) ? equivalent(first, matchTotal.total) : ''
+  }, [matchTotal, visibleTotals, itemsById, units]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const issuesPages = Math.max(1, Math.ceil(filteredTop.length / ISSUES_PER_PAGE))
   const totalsPages = Math.max(1, Math.ceil(visibleTotals.length / TOTALS_PER_PAGE))
   const currentIssuesPage = Math.min(issuesPage, issuesPages) // stays valid if the list shrinks
@@ -333,6 +361,7 @@ export default function DailyIssues() {
       SKU: e.itemSku,
       Item: e.itemName,
       Piece: e.componentName || (e.itemType === 'kit' ? 'Whole kit' : ''),
+      'Stock Type': typeText(e),
       Quantity: e.itemType === 'kit' ? e.quantity : e.unitQuantity,
       Unit: e.itemType === 'kit' ? (e.componentId ? 'pcs' : 'sets') : e.unitAbbr || '',
       'Quantity (base units)': e.quantity,
@@ -359,9 +388,9 @@ export default function DailyIssues() {
   const handleExportReport = (kind, fmt = 'pdf') => {
     const k = kinds[kind]
     const both = kind === 'both'
-    const allHeaders = ['Time', 'SKU', 'Item', 'Qty', k.person, 'Department', 'Event / Source', both ? 'Issued / Returned By' : k.by, 'Notes', ...(both ? ['Entry'] : [])]
+    const allHeaders = ['Time', 'SKU', 'Item', 'Stock Type', 'Qty', k.person, 'Department', 'Event / Source', both ? 'Issued / Returned By' : k.by, 'Notes', ...(both ? ['Entry'] : [])]
     const allRows = k.lines.map(({ e, kind: lineKind }) =>
-      [timeOf(e), e.itemSku, `${e.parentTxnId ? '↳ ' : ''}${entryName(e)}`, qtyLabel(e), e.recipient, e.department, sourceLabel(e), e.performedBy, e.notes, ...(both ? [lineKind === 'return' ? 'Return' : 'Issue'] : [])]
+      [timeOf(e), e.itemSku, `${e.parentTxnId ? '↳ ' : ''}${entryName(e)}`, typeText(e), qtyLabel(e), e.recipient, e.department, sourceLabel(e), e.performedBy, e.notes, ...(both ? [lineKind === 'return' ? 'Return' : 'Issue'] : [])]
     )
     const { headers, rows } = keepShown(allHeaders, allRows, DAILY_KEYS, cols.show) // only the columns switched on
     const entryAt = headers.indexOf('Entry')
@@ -392,6 +421,7 @@ export default function DailyIssues() {
 
   const handleTotalsTable = (fmt = 'csv') => {
     if (visibleTotals.length === 0) return
+    const withEq = visibleTotals.some((r) => equivalent(r, r.issued) || equivalent(r, r.returned)) // only when some item has a smaller unit
     return tableWriters[fmt](
       visibleTotals.map((r) => ({
         Date: date,
@@ -399,7 +429,9 @@ export default function DailyIssues() {
         Item: r.name,
         Type: r.typeLabel,
         Issued: r.issued,
+        ...(withEq ? { 'Issued (packs & pieces)': equivalent(r, r.issued) } : {}),
         Returned: r.returned,
+        ...(withEq ? { 'Returned (packs & pieces)': equivalent(r, r.returned) } : {}),
         Unit: r.unit || '',
         'Issue Entries': r.count,
         'Return Entries': r.returnCount,
@@ -419,8 +451,14 @@ export default function DailyIssues() {
   const handleTotalsReport = (fmt = 'pdf') => {
     if (visibleTotals.length === 0) return
     const write = fmt === 'xlsx' ? exportRowsToXLSX : exportToPDF
-    const totalsHeaders = ['SKU', 'Item', 'Type', 'Issued', 'Returned', 'Unit']
-    const totalsRows = visibleTotals.map((r) => [r.sku || '', r.name, r.typeLabel, r.issued, r.returned, r.unit || ''])
+    const withEq = visibleTotals.some((r) => equivalent(r, r.issued) || equivalent(r, r.returned)) // only when some item has a smaller unit
+    const totalsHeaders = ['SKU', 'Item', 'Type', 'Issued', ...(withEq ? ['Issued (packs & pieces)'] : []), 'Returned', ...(withEq ? ['Returned (packs & pieces)'] : []), 'Unit']
+    const totalsRows = visibleTotals.map((r) => [
+      r.sku || '', r.name, r.typeLabel,
+      r.issued, ...(withEq ? [equivalent(r, r.issued)] : []),
+      r.returned, ...(withEq ? [equivalent(r, r.returned)] : []),
+      r.unit || '',
+    ])
     return write(
       `Items Used – ${format(parseISO(date), 'PPP')}`,
       totalsHeaders,
@@ -564,6 +602,7 @@ export default function DailyIssues() {
                       {' · '}Issued for matches:{' '}
                       <span className="font-semibold text-slate-700">
                         {matchTotal.total} {matchTotal.unit}
+                        {matchEquivalent && <span className="font-normal"> (= {matchEquivalent})</span>}
                       </span>
                     </>
                   )}
@@ -590,7 +629,9 @@ export default function DailyIssues() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {pagedTotals.map((r) => (
+                    {pagedTotals.map((row) => {
+                      const r = { ...row, issuedEq: equivalent(row, row.issued), returnedEq: equivalent(row, row.returned) }
+                      return (
                       <tr key={r.key} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
                           <Link to={`/inventory/${r.itemId}`} className="font-medium text-primary-600 hover:underline">
@@ -602,10 +643,17 @@ export default function DailyIssues() {
                         <td className="px-4 py-3">
                           <StatusBadge status={r.itemType}>{r.typeLabel}</StatusBadge>
                         </td>
-                        <td className="px-4 py-3 text-right font-medium tabular-nums">{r.issued} {r.unit}</td>
-                        <td className="px-4 py-3 text-right tabular-nums text-sky-600">{r.returned} {r.unit}</td>
+                        <td className="px-4 py-3 text-right font-medium tabular-nums">
+                          {r.issued} {r.unit}
+                          {r.issuedEq && <p className="text-xs font-normal text-slate-500">= {r.issuedEq}</p>}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-sky-600">
+                          {r.returned} {r.unit}
+                          {r.returnedEq && <p className="text-xs text-sky-500">= {r.returnedEq}</p>}
+                        </td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -671,6 +719,9 @@ export default function DailyIssues() {
                       <th className="px-4 py-3 font-medium">Time</th>
                     )}
                     <th className="px-4 py-3 font-medium">Item</th>
+                    {cols.show('type') && (
+                      <th className="px-4 py-3 font-medium">Stock type</th>
+                    )}
                     {cols.show('qty') && (
                       <th className="px-4 py-3 font-medium text-right">Qty</th>
                     )}
@@ -730,9 +781,14 @@ export default function DailyIssues() {
                             </div>
                           )}
                         </td>
+                        {cols.show('type') && (
+                          <td className="whitespace-nowrap px-4 py-3">
+                            {child ? '' : <StatusBadge status={typeStatus(x)}>{typeText(x)}</StatusBadge>}
+                          </td>
+                        )}
                         {cols.show('qty') && (
-                          <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-medium'}`}>
-                            {qtyLabel(x)}
+                          <td className={`min-w-[6rem] px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-medium'}`}>
+                            {qtyShown(x)}
                           </td>
                         )}
                         {cols.show('person') && (
@@ -767,13 +823,15 @@ export default function DailyIssues() {
       )}
         {returnsTop.length > 0 && (
           <div className="card overflow-hidden border-l-4 border-l-green-500">
-            <h2 className="flex items-center gap-2 border-b border-green-200 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
-              <Undo2 className="h-4 w-4" aria-hidden="true" />
-              Returned to store
-              <span className="font-normal text-green-700">
-                ({query ? `${filteredReturnsTop.length} of ${returnsTop.length}` : returnsTop.length})
-              </span>
-              <span className="ml-auto flex flex-wrap items-center gap-2 font-normal">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-green-200 bg-green-50 px-4 py-3">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-green-800">
+                <Undo2 className="h-4 w-4" aria-hidden="true" />
+                Returned to store
+                <span className="font-normal text-green-700">
+                  ({query ? `${filteredReturnsTop.length} of ${returnsTop.length}` : returnsTop.length})
+                </span>
+              </h2>
+              <div className="flex flex-wrap items-center gap-2 font-normal">
                 <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={COLUMNS} visible={cols.visible} onChange={cols.setVisible} onReset={cols.reset} onSelectAll={cols.selectAll} />
                 <ExportButton
                   small
@@ -793,8 +851,8 @@ export default function DailyIssues() {
                     onExport={handleExport('both')}
                 />
                 )}
-              </span>
-            </h2>
+              </div>
+            </div>
             {filteredReturnsTop.length === 0 ? (
               <p className="px-4 py-6 text-center text-sm text-slate-400">No returns match this search.</p>
             ) : (
@@ -806,6 +864,9 @@ export default function DailyIssues() {
                         <th className="px-4 py-3 font-medium">Time</th>
                       )}
                       <th className="px-4 py-3 font-medium">Item</th>
+                      {cols.show('type') && (
+                        <th className="px-4 py-3 font-medium">Stock type</th>
+                      )}
                       {cols.show('qty') && (
                         <th className="px-4 py-3 font-medium text-right">Qty</th>
                       )}
@@ -863,9 +924,14 @@ export default function DailyIssues() {
                               </div>
                             )}
                           </td>
+                          {cols.show('type') && (
+                            <td className="whitespace-nowrap px-4 py-3">
+                              {child ? '' : <StatusBadge status={typeStatus(x)}>{typeText(x)}</StatusBadge>}
+                            </td>
+                          )}
                           {cols.show('qty') && (
-                            <td className={`whitespace-nowrap px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-semibold text-green-800'}`}>
-                              {qtyLabel(x)}
+                            <td className={`min-w-[6rem] px-4 text-right tabular-nums ${child ? 'py-1.5' : 'py-3 font-semibold text-green-800'}`}>
+                              {qtyShown(x)}
                             </td>
                           )}
                           {cols.show('person') && (

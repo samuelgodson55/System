@@ -1,20 +1,53 @@
 // Readable quantities for reports. Stock is stored in the item's base unit (e.g. packs), so 10 tissues out of a
 // 48-piece pack is 0.2083 pk in the ledger. People think in what was handed out, so these helpers show
 // "10 pc (0.2083 pk)" instead. Display only: nothing here changes a stored figure.
-import { baseAbbr, fmtQty, usesSystemBase } from './units.js'
+import { baseAbbr, fmtQty, suggestPerBase, usesSystemBase } from './units.js'
 
 const EPS = 1e-3
 
-/** The smallest unit an item is counted in ({ unit, n: how many make ONE base unit }), or null when it has none. */
+/**
+ * The smallest unit an item is counted in ({ unit, n: how many make ONE base unit }), or null when it has none.
+ * Items set up as "48 pieces = 1 pk" carry `unitsPerBase`. Older items only have a factor (1 piece = 0.0208 pk):
+ * when that is really 1/N it is read the same way, so they get the same readable figures.
+ */
 export function finestUnit(item, units = []) {
-  if (!item || item.itemType === 'kit' || !item.unitsPerBase) return null
+  if (!item || item.itemType === 'kit') return null
   let best = null
-  for (const [id, n] of Object.entries(item.unitsPerBase)) {
+  for (const [id, n] of Object.entries(item.unitsPerBase || {})) {
     const v = Number(n)
     if (v > 1 && Number.isInteger(v) && (!best || v > best.n)) best = { id, n: v }
   }
+  if (!best) {
+    for (const [id, factor] of Object.entries(item.unitFactors || {})) {
+      if (id === item.baseUnitId) continue
+      const v = suggestPerBase(factor)
+      if (v && (!best || v > best.n)) best = { id, n: v }
+    }
+  }
   const unit = best && units.find((u) => u.id === best.id)
   return unit ? { unit, n: best.n } : null
+}
+
+/**
+ * A base-unit quantity as the countable units someone can actually hold: 19.625 pk -> "19 pk 30 pc", 0.0417 pk -> "2 pc".
+ * Empty text when there is nothing to add (whole base units, no smaller unit, kits, zero), so callers can simply
+ * skip it. `signed` puts a + or - in front (for differences). Display only: nothing stored changes.
+ */
+export function countableEquivalent(baseQty, item, units = [], { signed = false } = {}) {
+  const q = Number(baseQty)
+  const f = finestUnit(item, units)
+  if (!f || !Number.isFinite(q) || q === 0) return ''
+  const pieces = Math.abs(q) * f.n
+  const nearest = Math.round(pieces)
+  const whole = Math.abs(pieces - nearest) <= EPS
+  const sign = q < 0 ? '-' : signed ? '+' : ''
+  const sub = f.unit.abbreviation
+  if (!whole) return `${sign}${fmtQty(Math.round(pieces * 100) / 100)} ${sub}` // not a whole number of pieces: still say how many
+  const packs = Math.floor(nearest / f.n)
+  const rest = nearest - packs * f.n
+  if (rest === 0) return '' // whole base units: the figure already says it
+  const base = baseAbbr(item, units)
+  return `${sign}${packs > 0 ? `${packs.toLocaleString()} ${base} ` : ''}${rest.toLocaleString()} ${sub}`
 }
 
 /**
