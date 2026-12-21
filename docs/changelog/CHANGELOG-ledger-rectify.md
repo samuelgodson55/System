@@ -31,7 +31,7 @@ Editing details alone does not move quantity between items; that would silently 
 
 ## Compatibility
 
-No schema migration. Existing staff / manager flows, exports, recovered-parts register, and the 5-minute undo toast are unchanged. Kit lines still cannot be deleted (correct with a new transaction as before).
+No schema migration. Existing staff / manager flows, exports, recovered-parts register, and the 5-minute undo toast are unchanged. Kit lines could not be deleted at that time (see CHANGELOG-kit-delete.md for the change; correct with a new transaction as before).
 
 ## Review fixes (bugs found after the first version)
 

@@ -23,3 +23,16 @@ want, untick the ones you don't. The choice is remembered per table in the brows
   (`utils/tableColumns.js`, with tests.)
 - Browser-only (no database or server change). Shared pieces: `components/ColumnPicker.jsx`, `hooks/useColumnChoice.js`
   (checks a saved choice against the current columns, so a renamed or new column can never break a table).
+
+## Fix: "Show columns" menu no longer clipped / running off the page
+
+- **Cause:** the menu was positioned inside the table's card, which uses `overflow-hidden`, so the bottom of the list
+  (and the Reset / Select all buttons) was cut off, especially on the "Returned to store" table at the bottom of the page.
+- **Fix:** `components/ColumnPicker.jsx` now draws the menu in a portal (like `Select`), anchored with
+  `hooks/useAnchoredMenu.js`. It stays inside the screen, flips upwards when there is more room above, scrolls inside
+  itself, and keeps the Reset / Select all footer visible. Esc / click-outside close it and return focus to the button;
+  the button reports `aria-expanded`. Props are unchanged, so every table that uses it is fixed at once.
+- **Daily Issues:** the "Returned to store" header no longer puts buttons inside the `<h2>` and wraps cleanly on narrow
+  screens; on-screen quantities such as `16 pc (= 0.33333333 pk)` are rounded to the 4 stored decimals and may wrap
+  instead of being cut off. Exports still carry the exact figures.
+- Browser-only change: no database, API or saved-column-choice changes. Build and all 172 tests pass.
