@@ -104,6 +104,7 @@ export default function Toaster() {
           return
         }
         const { note } = event
+        if (note.banner) return // shown by UndoBanners
         // a repeat of the same notice replaces the old one instead of stacking up
         setNotes((cur) => [...cur.filter((n) => n.key == null || n.key !== note.key), note].slice(-MAX_SHOWN))
       }),

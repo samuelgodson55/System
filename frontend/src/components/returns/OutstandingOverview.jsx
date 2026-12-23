@@ -62,8 +62,8 @@ function LineRow({ line, byItem, byDept, onReturn }) {
         (line.components.length > 3 ? ` +${line.components.length - 3} more` : '')
       : line.sku
   return (
-    <div className="flex items-center justify-between gap-3 px-4 py-3">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
+      <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
         <div className="flex flex-wrap items-center gap-2">
           <p className="truncate text-sm font-medium">{title}</p>
           {!byItem && isConsumable && <StatusBadge status="consumable">consumable</StatusBadge>}
@@ -74,8 +74,8 @@ function LineRow({ line, byItem, byDept, onReturn }) {
           {line.lastIssuedAt ? ` · issued ${formatDate(line.lastIssuedAt)}` : ''}
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-3">
-        <div className="text-right"><OutstandingQuantity line={line} /></div>
+      <div className="flex w-full shrink-0 items-center justify-between gap-3 sm:w-auto sm:justify-end">
+        <div className="sm:text-right"><OutstandingQuantity line={line} /></div>
         <button type="button" className="btn-secondary px-3 py-1.5" onClick={() => onReturn(line)}>
           <RotateCcw className="h-3.5 w-3.5" /> Return
         </button>

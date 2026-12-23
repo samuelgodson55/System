@@ -6,13 +6,16 @@ import SearchBar from '../SearchBar'
 import { enterFlow } from '../../hooks/useEnterFlow'
 import { makeMatcher } from '../../utils/search'
 import BackdateField from '../BackdateField'
+import { useUndoToast } from '../../hooks/useUndoToast'
+import { kitUndoIds } from '../../utils/kitUndo'
 import { occurredFields, momentError } from '../../utils/occurredAt'
 
 /**
  * Return form for a kit: how many complete sets come back, plus a checklist of every
  * piece this person still has. Anything not ticked back stays outstanding against them.
  */
-export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
+export default function KitReturnForm({ kit, balance, onCancel, onDone, onUndone }) {
+  const notify = useUndoToast()
   const { user } = useAuth()
   const { returnKit } = useInventory()
   // 'sets' = hand back whole set(s); 'pieces' = hand back only the pieces named (sets stay out).
@@ -106,6 +109,18 @@ export default function KitReturnForm({ kit, balance, onCancel, onDone }) {
         notes,
         ...occurredFields(when),
         performedBy: user?.name || 'Unknown',
+      })
+      notify({
+        message: (
+          <>
+            <strong>{balance.recipient}</strong> returned{' '}
+            <strong>{n > 0 ? `${n} ${n === 1 ? 'set' : 'sets'} (${totalBack} ${totalBack === 1 ? 'piece' : 'pieces'})` : `${totalBack} ${totalBack === 1 ? 'piece' : 'pieces'}`}</strong> of <strong>{kit.name}</strong>
+          </>
+        ),
+        ids: kitUndoIds(res),
+        itemIds: [kit.id],
+        undoneMessage: `Undone – it is out with ${balance.recipient} again.`,
+        onUndone,
       })
       onDone({
         sets: n,

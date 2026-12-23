@@ -56,7 +56,12 @@ export default function RecipientEditModal({ recipient, onClose, onSaved }) {
   const deptNow = department.trim()
   const ledgerDepts = usage?.departments || []
   // the choice only matters when past records would change
-  const differing = ledgerDepts.filter((d) => d.department.toLowerCase() !== deptNow.toLowerCase())
+  // records deliberately left in an old department ("Leave in the old department" switch) are not offered for moving
+  // unless the department itself is being changed here
+  const deptUnchanged = deptNow.toLowerCase() === (recipient?.department || '').toLowerCase()
+  const differing = ledgerDepts.filter(
+    (d) => d.department.toLowerCase() !== deptNow.toLowerCase() && !(deptUnchanged && d.settled)
+  )
   const showHistoryOption = !!deptNow && differing.length > 0
   const linesAffected = differing.reduce((n, d) => n + d.lines, 0)
   const label = (d) => d || 'no department'
@@ -124,7 +129,7 @@ export default function RecipientEditModal({ recipient, onClose, onSaved }) {
             <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
               <p className="font-medium">This person’s records are filed under more than one department:</p>
               <ul className="mt-1 list-disc pl-4">
-                {ledgerDepts.map((d) => (
+                {ledgerDepts.filter((d) => !d.settled).map((d) => (
                   <li key={d.department || '__none__'}>
                     {label(d.department)} — {d.lines} {d.lines === 1 ? 'record' : 'records'}
                   </li>

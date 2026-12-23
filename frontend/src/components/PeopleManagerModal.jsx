@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle, Users } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, CheckCircle, Users } from 'lucide-react'
 import { api } from '../utils/api'
 import Modal from './Modal'
 import SearchBar from './SearchBar'
+import SwitchDepartmentModal from './SwitchDepartmentModal'
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 const SHOW_LIMIT = 150
@@ -26,7 +27,7 @@ const defaultKeep = (people) =>
  * Merging moves every past issue/return record to the person you keep and removes the others from the list.
  * Only the name label changes: quantities, items, dates and stock levels are never touched.
  */
-export default function PeopleManagerModal({ open, onClose, onMerged }) {
+export default function PeopleManagerModal({ open, onClose, onMerged, onSwitched }) {
   const [people, setPeople] = useState([])
   const [groups, setGroups] = useState([])
   const [loading, setLoading] = useState(false)
@@ -37,6 +38,7 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [switching, setSwitching] = useState(null) // people being switched to another department
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -59,6 +61,7 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
       setKeepDept(true)
       setError('')
       setNotice('')
+      setSwitching(null)
       load()
     }
   }, [open, load])
@@ -133,6 +136,7 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
   const pickedPeople = picked.map((id) => byId.get(id)).filter(Boolean)
 
   return (
+    <>
     <Modal open={open} onClose={onClose} busy={busy} title="Manage people" size="lg">
       <div className="space-y-4">
         <p className="text-sm text-slate-500">
@@ -252,8 +256,8 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
               </li>
             )}
             {filtered.slice(0, SHOW_LIMIT).map((p) => (
-              <li key={p.id}>
-                <label className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-slate-50">
+              <li key={p.id} className="flex items-center hover:bg-slate-50">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-3 py-2">
                   <input
                     type="checkbox"
                     className="h-4 w-4 rounded border-slate-300"
@@ -264,6 +268,14 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
                   <span className="hidden max-w-[10rem] shrink-0 truncate text-xs text-slate-400 sm:block">{p.department || 'No department'}</span>
                   <span className="shrink-0 text-xs tabular-nums text-slate-400">{plural(p.lines, 'record', 'records')}</span>
                 </label>
+                <button
+                  type="button"
+                  className="btn-ghost mr-2 shrink-0 px-2 py-1 text-xs"
+                  aria-label={`Switch ${p.name} to another department`}
+                  onClick={() => setSwitching([p])}
+                >
+                  <ArrowRightLeft className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Switch</span>
+                </button>
               </li>
             ))}
           </ul>
@@ -274,11 +286,14 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
           {pickedPeople.length > 0 && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 ring-1 ring-slate-200">
               <p className="text-sm text-slate-600">
-                {pickedPeople.length === 1 ? 'Tick at least one more person to merge.' : `${pickedPeople.length} selected`}
+                {pickedPeople.length === 1 ? '1 selected (tick another to merge)' : `${pickedPeople.length} selected`}
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button type="button" className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => { setPicked([]); setPending(null) }}>
                   Clear
+                </button>
+                <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => setSwitching(pickedPeople)}>
+                  <ArrowRightLeft className="h-3.5 w-3.5" /> Switch department
                 </button>
                 {pickedPeople.length > 1 && (
                   <button
@@ -300,6 +315,18 @@ export default function PeopleManagerModal({ open, onClose, onMerged }) {
           </button>
         </div>
       </div>
+
     </Modal>
+    <SwitchDepartmentModal
+      people={switching}
+      onClose={() => setSwitching(null)}
+      onSwitched={(res) => {
+        setPicked([])
+        setPending(null)
+        load()
+        ;(onSwitched || onMerged)?.(res)
+      }}
+    />
+    </>
   )
 }

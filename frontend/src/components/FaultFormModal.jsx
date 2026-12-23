@@ -6,6 +6,7 @@ import { useInventory } from '../context/InventoryContext'
 import { hasComponents } from '../utils/kits'
 import { refreshFaultSummary } from '../utils/faults'
 import Select from './Select'
+import useListNavigation from '../hooks/useListNavigation'
 import SearchBar from './SearchBar'
 import { enterFlow } from '../hooks/useEnterFlow'
 import { makeMatcher } from '../utils/search'
@@ -66,6 +67,14 @@ export default function FaultFormModal({ open, onClose, item = null, fault = nul
     if (!match) return []
     return items.filter((i) => match([i.name, i.sku])).slice(0, 8)
   }, [items, q])
+
+  const pick = (i) => { set({ itemId: i.id, componentId: '' }); setQ('') }
+  const nav = useListNavigation({
+    count: matches.length,
+    onSelect: (i) => pick(matches[i]),
+    resetKey: q,
+    open: matches.length > 0,
+  })
 
   // changing what the record is about always clears the stock tick, so it is never carried over unnoticed
   const set = (patch) => setF((p) => ({
@@ -143,12 +152,13 @@ export default function FaultFormModal({ open, onClose, item = null, fault = nul
             </div>
           ) : (
             <div className="relative">
-              <SearchBar autoFocus placeholder="Search item name or SKU…" value={q} onChange={setQ} />
+              <SearchBar autoFocus placeholder="Search item name or SKU…" value={q} onChange={setQ} inputProps={nav.inputProps} />
               {matches.length > 0 && (
-                <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
-                  {matches.map((i) => (
-                    <button type="button" key={i.id} className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-slate-50"
-                      onClick={() => { set({ itemId: i.id, componentId: '' }); setQ('') }}>
+                <div {...nav.listProps} aria-label="Items" className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
+                  {matches.map((i, n) => (
+                    <button type="button" key={i.id} {...nav.optionProps(n)}
+                      className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm ${n === nav.active ? 'bg-primary-50' : ''}`}
+                      onClick={() => pick(i)}>
                       <span>{i.name}</span><span className="font-mono text-xs text-slate-400">{i.sku}</span>
                     </button>
                   ))}

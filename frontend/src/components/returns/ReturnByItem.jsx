@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { User, Package, ChevronRight, Wrench } from 'lucide-react'
+import useListNavigation from '../../hooks/useListNavigation'
 import { useInventory } from '../../context/InventoryContext'
 import { api } from '../../utils/api'
 import SearchBar from '../SearchBar'
@@ -72,11 +73,18 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
     setError('')
   }
 
+  const nav = useListNavigation({
+    count: filtered.length,
+    onSelect: (i) => choose(filtered[i]),
+    resetKey: `${typeFilter}|${search}`,
+    open: !selected,
+  })
+
   if (!selected) {
     return (
       <div className="card p-5">
         <label className="mb-2 block text-sm font-medium">Select item to return</label>
-        <SearchBar value={search} onChange={setSearch} placeholder="Search items or kits…" onEnter={() => filtered[0] && choose(filtered[0])} />
+        <SearchBar value={search} onChange={setSearch} placeholder="Search items or kits…" inputProps={nav.inputProps} />
         <div className="mt-3 flex flex-wrap gap-1.5">
           {FILTERS.map((f) => (
             <button
@@ -92,12 +100,14 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
             </button>
           ))}
         </div>
-        <div className="mt-3 max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
-          {filtered.map((item) => (
+        <div {...nav.listProps} aria-label="Items" className="mt-3 max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+          {filtered.map((item, i) => (
             <button
               key={item.id}
+              type="button"
+              {...nav.optionProps(i)}
               onClick={() => choose(item)}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50"
+              className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${i === nav.active ? 'bg-primary-50' : ''}`}
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">

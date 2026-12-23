@@ -421,14 +421,21 @@ export function InventoryProvider({ children }) {
     [track]
   )
 
+  // Re-read after a save that has already succeeded. A failure here must not be reported as a failed save:
+  // the person would enter it again (issuing the stock twice) and would not be offered "Undo".
+  const reloadAfterSave = useCallback(
+    (id) => refreshItem(id).catch((e) => console.error('Saved, but could not re-read the item', e)),
+    [refreshItem]
+  )
+
   // Kit operations touch several ledger rows and one item's stock counters
   const withItemReload = useCallback(
     (fn) => async (d) => {
       const result = await fn(d)
-      if (d?.itemId) await refreshItem(d.itemId)
+      if (d?.itemId) await reloadAfterSave(d.itemId)
       return result
     },
-    [refreshItem]
+    [reloadAfterSave]
   )
 
   const issueKit = useCallback((d) => withItemReload(api.issueKit)(d), [withItemReload])
@@ -437,28 +444,28 @@ export function InventoryProvider({ children }) {
   const returnBatch = useCallback(
     async (d) => {
       const result = await api.returnBatch(d)
-      await Promise.all((result.returned || []).map((r) => refreshItem(r.itemId)))
+      await Promise.all((result.returned || []).map((r) => reloadAfterSave(r.itemId)))
       return result
     },
-    [refreshItem]
+    [reloadAfterSave]
   )
   const repackKit = useCallback(
     async (id, n) => {
       const result = await api.repackKit(id, n)
-      await refreshItem(id)
+      await reloadAfterSave(id)
       return result
     },
-    [refreshItem]
+    [reloadAfterSave]
   )
 
   // Deleting a ledger line changes stock, so re-read the item it belonged to
   const deleteTransaction = useCallback(
     async (id, itemId) => {
       const result = await api.deleteTransaction(id) // null for one plain line; { deletedIds } when a kit entry went with its pieces
-      if (itemId) await refreshItem(itemId)
+      if (itemId) await reloadAfterSave(itemId)
       return result
     },
-    [refreshItem]
+    [reloadAfterSave]
   )
 
   // Re-read every item quietly (no full-page spinner): used after a bulk issue / receive,

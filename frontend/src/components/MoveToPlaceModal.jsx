@@ -83,6 +83,7 @@ export default function MoveToPlaceModal({ lines, events = [], onClose, onMoved 
               onMoved?.()
             } catch (err) {
               toast.error(`Could not undo: ${err.message || 'the server refused it'}`)
+              return err.status ? undefined : false // no answer: keep Undo for another try
             }
           },
         },

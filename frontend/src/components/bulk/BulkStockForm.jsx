@@ -22,11 +22,13 @@ import Field from '../Field'
 import { useFormErrors } from '../../hooks/useFormErrors'
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { useUndoToast } from '../../hooks/useUndoToast'
+import useListNavigation from '../../hooks/useListNavigation'
 import EventPeriodField from '../EventPeriodField'
 import BackdateField from '../BackdateField'
 import { occurredFields, momentError, describeMoment } from '../../utils/occurredAt'
 import { toast } from '../../utils/toast'
 import { makeMatcher } from '../../utils/search'
+import { purposeText } from '../../utils/issuePurpose'
 
 const MAX_LINES = 200 // keep in step with the server (services/bulk.js)
 
@@ -58,9 +60,14 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
   const { recipients, reload: reloadRecipients } = useRecipients()
   const { errors: headErrors, formRef, fail, clear } = useFormErrors()
   const notify = useUndoToast()
+  const clearedNote = useRef(null) // the "Undo" banner of "Clear list": only good while this form is open and empty
 
   const [head, setHead] = useState({ ...EMPTY_HEAD, source: !isIssue && initialSource === 'department' ? 'department' : EMPTY_HEAD.source })
   const [lines, setLines] = useState([]) // { key, itemId, unitId, qty }
+  useEffect(() => {
+    if (lines.length) toast.dismiss(clearedNote.current)
+  }, [lines.length])
+  useEffect(() => () => toast.dismiss(clearedNote.current), [])
   const [when, setWhen] = useState(null) // admin only: record as of an earlier date & time (null = now)
   const [search, setSearch] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -157,13 +164,25 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
     setFormError('')
   }
 
+  const nav = useListNavigation({
+    count: matches.length,
+    isDisabled: (i) => !!matches[i] && blocked(matches[i]),
+    resetKey: q,
+    open: pickerOpen && !!q,
+  })
+
   const onSearchKey = (e) => {
-    if (e.key !== 'Enter') return
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !pickerOpen && q) {
+      e.preventDefault()
+      setPickerOpen(true) // bring back a list that was closed by clicking away
+      return
+    }
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
     e.preventDefault() // never submits the form
     if (!q) return
-    // a scanned / typed SKU adds straight away; otherwise the first usable match
-    const exact = items.find((i) => (i.sku || '').toLowerCase() === q)
-    const pick = exact || matches.find((m) => !blocked(m))
+    // a row picked with the arrows (or the mouse) wins; otherwise a scanned / typed SKU, then the top match
+    const exact = items.find((i) => (i.sku || '').toLowerCase() === q.toLowerCase())
+    const pick = (!nav.moved && exact) || matches[nav.active]
     if (pick) addItem(pick)
   }
 
@@ -264,13 +283,17 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
       requestId.current = newRequestId()
       await reloadItems().catch(() => {}) // the save worked; a failed refresh must not look like a failed save
       reloadRecipients()
-      // "Undo" is offered for plain items only (a kit's lines are corrected with a new entry instead)
-      const undoable = !res.replayed && res.lines.every((l) => itemsById.get(l.itemId)?.itemType !== 'kit')
+      const purpose = isIssue
+        ? purposeText(payload.source, events.find((e) => e.id === payload.eventId)?.name, payload.eventPhase)
+        : ''
+      // whole kit sets received can be undone; a kit issued here lists no contents, which the server can't reverse
+      const undoable = !res.replayed && (!isIssue || res.lines.every((l) => itemsById.get(l.itemId)?.itemType !== 'kit'))
       notify({
         message: (
           <>
             {isIssue ? 'Issued' : 'Received'} <strong>{res.count} {res.count === 1 ? 'item' : 'items'}</strong>
             {isIssue && res.recipient ? <> to <strong>{res.recipient}</strong></> : ''}
+            {purpose && <> for <strong>{purpose}</strong></>}
           </>
         ),
         ids: undoable ? res.lines.map((l) => l.transactionId) : null,
@@ -282,7 +305,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
           onSaved?.(res)
         },
       })
-      setResult(res)
+      setResult({ ...res, purpose })
       setLines([])
       setShowAll(false)
       // a repair usually brings back several deliveries in a row: stay on "from a department" with the same department
@@ -381,7 +404,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
             <CheckCircle className="h-5 w-5 shrink-0" />
             {result.replayed ? 'This batch had already been saved – ' : ''}
             {isIssue ? 'Issued' : 'Received'} {result.count} {result.count === 1 ? 'item' : 'items'}
-            {isIssue && result.recipient ? ` to ${result.recipient}${result.department ? ` (${result.department})` : ''}` : ''}.
+            {isIssue && result.recipient ? ` to ${result.recipient}${result.department ? ` (${result.department})` : ''}` : ''}{result.purpose ? ` for ${result.purpose}` : ''}.
           </p>
         </div>
         <div className="card overflow-hidden">
@@ -586,22 +609,24 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
               value={search}
               onChange={(v) => { setSearch(v); setPickerOpen(true) }}
               placeholder="Search by name or SKU, then press Enter to add…"
+              inputProps={nav.inputProps}
             />
           </div>
           {pickerOpen && q && (
             <>
               <div className="fixed inset-0 z-10" onClick={() => setPickerOpen(false)} aria-hidden="true" />
-              <ul className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+              <ul {...nav.listProps} aria-label="Matching items" className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
                 {matches.length === 0 && <li className="px-4 py-3 text-sm text-slate-400">No items match</li>}
-                {matches.map((i) => {
+                {matches.map((i, n) => {
                   const off = blocked(i)
                   return (
-                    <li key={i.id}>
+                    <li key={i.id} role="presentation">
                       <button
                         type="button"
+                        {...nav.optionProps(n)}
                         disabled={off}
                         onClick={() => addItem(i)}
-                        className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        className={`flex w-full items-center justify-between gap-3 px-4 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${n === nav.active ? 'bg-primary-50' : ''}`}
                       >
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-medium">{i.name}</span>
@@ -715,7 +740,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
                 setLineErrors({})
                 setFormError('')
                 setShowAll(false)
-                toast.info(`Cleared ${removed.length} ${removed.length === 1 ? 'item' : 'items'} from the list`, {
+                clearedNote.current = toast.info(`Cleared ${removed.length} ${removed.length === 1 ? 'item' : 'items'} from the list`, {
                   action: { label: 'Undo', onClick: () => setLines((cur) => (cur.length ? cur : removed)) },
                 })
               }}

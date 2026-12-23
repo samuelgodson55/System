@@ -54,6 +54,11 @@ export default function RecipientCombobox({
 
   useEffect(() => setActive(0), [text])
 
+  // the arrow keys must not take the highlight out of sight
+  useEffect(() => {
+    if (open) menu.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [active, open])
+
   // close when clicking anywhere outside
   useEffect(() => {
     if (!open) return

@@ -41,6 +41,7 @@ import { breadcrumbsFor, matchRoute, parentPath } from '../utils/navigation'
 import Breadcrumbs from './Breadcrumbs'
 import RouteEffects from './RouteEffects'
 import ErrorBoundary from './ErrorBoundary'
+import UndoBanners from './UndoBanners'
 import Toaster from './Toaster'
 import { PageSkeleton } from './Skeleton'
 import { useInventory } from '../context/InventoryContext'
@@ -454,6 +455,7 @@ export default function Layout() {
             <NavLink to="/profile" className="font-medium underline">Create them now</NavLink>
           </div>
         )}
+        <UndoBanners resetKey={`${siteKey}:${location.pathname}`} />
         <RouteEffects scroller={mainRef} focusTarget={mainRef} title={screenTitle} />
         <main id="main-content" ref={mainRef} tabIndex={-1} className="relative flex-1 overflow-y-auto p-4 pb-6 outline-none sm:p-6 lg:px-8 lg:py-7">
           {/* keyed on the site: switching site remounts the page, so every screen reloads for the new site.

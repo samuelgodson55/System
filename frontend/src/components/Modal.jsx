@@ -2,6 +2,7 @@ import { X } from 'lucide-react'
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useCloseGuard } from '../hooks/useCloseGuard'
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
+import UndoBanners from './UndoBanners'
 
 const ModalDirtyContext = createContext(null)
 
@@ -126,6 +127,8 @@ export default function Modal({ open, onClose, title, children, size = 'md', dir
             <X className="h-5 w-5" />
           </button>
         </div>
+        {/* an "Undo" raised while this dialog stays open would otherwise sit behind it */}
+        <UndoBanners />
         <ModalDirtyContext.Provider value={ctxValue}>
           <div className="p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-5">{children}</div>
         </ModalDirtyContext.Provider>
