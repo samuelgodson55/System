@@ -7,7 +7,7 @@
  * Both go through the same checks, so stock can never end up different from what the history says.
  *
  * What may be taken back:
- *   - plain (non-kit) lines, and - for the administrator's delete ONLY, never for "Undo" - kit lines too.
+ *   - plain (non-kit) lines and kit lines. "Undo" and the administrator's delete treat a kit entry the same way.
  *     A kit entry is made of several rows (the set + one row per piece) plus the kit's own counters (complete
  *     sets on the shelf + loose pieces per piece). Deleting any row of an entry removes the whole entry, and the
  *     pieces go back where they came from (see reverseKitStock). Kit entries this module cannot reverse with
@@ -16,7 +16,8 @@
  *     nothing they were returned from);
  *   - a receipt / return only while the stock it added is still on the shelf (otherwise stock would go
  *     below zero).
- *   - for "Undo" only: by the person who recorded it (or an administrator) and within UNDO_WINDOW_SECONDS.
+ *   - for "Undo" only: by the person who recorded it (or an administrator) and within UNDO_WINDOW_SECONDS, and a kit
+ *     entry only while the kit still lists the contents it had when the entry was made.
  *
  * Everything is all-or-nothing and runs inside withTransaction(). Locks are taken in the same order as
  * everywhere else (items by id, then their ledger lines) so concurrent requests cannot deadlock.
@@ -33,6 +34,8 @@ export const MAX_UNDO_LINES = 200
 
 const NOT_FOUND = 'That entry no longer exists – it may already have been undone'
 const KIT_REFUSED = 'Kit transactions cannot be deleted – record a correcting transaction instead'
+const CHANGED = 'The contents of this kit have changed since, so it can’t be undone – record a correcting entry instead'
+const CHANGED_DELETE = 'The contents of this kit have changed since, so this entry can’t be deleted – record a correcting entry instead'
 const wholeQty = (n) => Math.round(Number(n))
 
 /** What one recipient still has of one piece (issued - returned). */
@@ -68,6 +71,19 @@ async function reverseKitStock(client, item, lines, action) {
     [item.id]
   )
   const byId = new Map(comps.map((c) => [c.id, c]))
+  // piece movements recorded against other contents cannot be reversed reliably by anyone. Whole sets received as sets
+  // carry no pieces, so an administrator may still delete those.
+  if (action === 'delete' && lines.some((t) => t.contents_changed && t.kind !== 'set-receive')) {
+    throw new HttpError(409, CHANGED_DELETE)
+  }
+  // "Undo" promises to put things back exactly, so it refuses when the kit's contents were edited in between
+  if (action === 'undo') {
+    if (lines.some((t) => t.kind === 'piece' && !byId.has(t.component_id))) throw new HttpError(409, CHANGED)
+    for (const set of lines.filter((t) => t.kind === 'set' && t.type === 'issue')) {
+      const pieces = new Map(lines.filter((t) => t.parent_txn_id === set.id).map((t) => [t.component_id, wholeQty(t.quantity)]))
+      if (comps.some((c) => pieces.get(c.id) !== wholeQty(set.quantity) * c.quantity_per_kit)) throw new HttpError(409, CHANGED)
+    }
+  }
   const move = new Map() // piece -> pieces going back into store (negative: leaving it)
   let setsMove = 0
   for (const t of lines) {
@@ -144,11 +160,12 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
   )
   const items = new Map(itemRes.rows.map((r) => [r.id, r]))
 
-  // an administrator deleting a kit row removes the whole kit entry it belongs to (decided under the item lock, so no
-  // other writer can add to the entry meanwhile). Everything else is exactly the line that was asked for.
+  // a kit row goes together with the whole kit entry it belongs to, so half an entry is never removed (decided under
+  // the item lock, so no other writer can add to the entry meanwhile). Plain items: exactly the lines asked for.
   let unique = requested
   let folded = new Set()
-  if (action === 'delete' && isAdmin && itemRes.rows.some((i) => i.item_type === 'kit' && i.site_id === siteId)) {
+  const mayReverseKits = action === 'undo' || (action === 'delete' && isAdmin)
+  if (mayReverseKits && itemRes.rows.some((i) => i.item_type === 'kit' && i.site_id === siteId)) {
     const entry = await expandKitEntry(client, requested)
     unique = entry.ids
     folded = entry.folded
@@ -156,7 +173,9 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
   const asked = new Set(requested)
 
   const { rows } = await client.query(
-    `SELECT t.*, t.created_at::text AS created_at_exact, (COALESCE(t.recorded_at, t.created_at) >= NOW() - ($2::int * INTERVAL '1 second')) AS in_window
+    `SELECT t.*, t.created_at::text AS created_at_exact, (COALESCE(t.recorded_at, t.created_at) >= NOW() - ($2::int * INTERVAL '1 second')) AS in_window,
+       EXISTS (SELECT 1 FROM items i WHERE i.id = t.item_id
+               AND i.kit_contents_changed_at > COALESCE(t.recorded_at, t.created_at)) AS contents_changed
      FROM transactions t WHERE t.id = ANY($1::uuid[]) ORDER BY t.id FOR UPDATE`,
     [unique, UNDO_WINDOW_SECONDS]
   )
@@ -171,8 +190,8 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
     // a ledger line belongs to its item's site; one from another site does not exist as far as this request is concerned
     if (!item || item.site_id !== siteId) throw new HttpError(404, NOT_FOUND)
     if (item.item_type === 'kit' || t.component_id || t.parent_txn_id) {
-      // only the administrator's delete reverses kit entries; the 5-minute Undo never did and still does not
-      if (action !== 'delete' || !isAdmin) throw new HttpError(400, KIT_REFUSED)
+      // ownership and the time window for "Undo" are checked below, on every line of the entry
+      if (!mayReverseKits) throw new HttpError(400, KIT_REFUSED)
       if (item.item_type !== 'kit') throw new HttpError(400, KIT_REFUSED)
       sawKit = true
       if (t.component_id) t.kind = 'piece' // moves the pieces in store (issue out, return / receipt in)
@@ -185,6 +204,7 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
     if (action === 'undo') {
       if (!isAdmin && t.performed_by !== actor?.name) throw new HttpError(403, 'Only the person who recorded this can undo it')
       if (!t.in_window) throw new HttpError(409, 'It is too late to undo this – record a correcting entry instead')
+      if (t.contents_changed) throw new HttpError(409, CHANGED)
     }
   }
   if (sawKit && rows.every((t) => t.kind === 'set-closer')) {

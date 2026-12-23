@@ -278,7 +278,7 @@ const shiftEvents = [
 test('hours: clock times, overnight, and invalid input', () => {
   assert.equal(clockHours({ startTime: '09:00', endTime: '17:30' }), 8.5)
   assert.equal(clockHours({ startTime: '18:00', endTime: '02:00' }), 8) // ends the next day
-  assert.equal(clockHours({ startTime: '09:00', endTime: '09:00' }), null)
+  assert.equal(clockHours({ startTime: '09:00', endTime: '09:00' }), 24) // a full day
   assert.equal(clockHours({ startTime: '9:00', endTime: '17:00' }), null)
   assert.equal(clockHours({}), null)
   assert.equal(recordedHours({ phases: { event: { startTime: '08:00', endTime: '20:00' } } }), 12)
@@ -344,12 +344,13 @@ test('hours: event-day crew uses the recorded event-day times', () => {
 })
 
 test('hours: event-day times are validated', () => {
+  assert.deepEqual(readEventTimes({ startTime: '07:00', endTime: '07:00' }), { value: { startTime: '07:00', endTime: '07:00' } })
   assert.deepEqual(readEventTimes(undefined), { value: null })
   assert.deepEqual(readEventTimes(null), { value: null })
   assert.deepEqual(readEventTimes({ startTime: '', endTime: '' }), { value: null })
   assert.deepEqual(readEventTimes({ startTime: '08:00', endTime: '20:00' }), { value: { startTime: '08:00', endTime: '20:00' } })
   assert.deepEqual(readEventTimes({ startTime: '20:00', endTime: '02:00' }), { value: { startTime: '20:00', endTime: '02:00' } })
-  for (const bad of [{ startTime: '08:00' }, { startTime: '8am', endTime: '9pm' }, { startTime: '08:00', endTime: '08:00' }, 'x', []]) {
+  for (const bad of [{ startTime: '08:00' }, { startTime: '8am', endTime: '9pm' }, 'x', []]) {
     assert.ok(readEventTimes(bad).error, `should refuse ${JSON.stringify(bad)}`)
   }
 })
@@ -651,4 +652,26 @@ test('basis names the past events the prediction rests on (consumables and crew)
   const mixed = [...bigEvents, { id: 'x', attendance: 900, location: 'Garden', crew: { security: 5 } }]
   const m = crewForecast({ events: mixed, attendance: 2000, location: 'Main Bowl', asOf: MEMO_NOW })
   assert.ok(!m.basis.eventIds.includes('x'))
+})
+
+// ---- multi-day / multi-shift records ----------------------------------------------------------------------------
+import { readEventTimes as readDetails, daysOf, shiftsOf } from '../src/services/forecast.js'
+
+test('a record that adds up several shifts is learned from per shift; consumables per day', () => {
+  const events = [{ id: 'm', attendance: 2000, location: '', crew: { cleaners: 160 }, phases: { event: { days: 2, shifts: 4 } } }]
+  const c = crewForecast({ events, attendance: 2000, location: '' }).rows.find((r) => r.role === 'cleaners')
+  assert.equal(c.predicted, 40)
+  assert.deepEqual(c.evidence, [{ eventId: 'm', recorded: 160, shifts: 4, attendance: 2000 }])
+  const usage = [{ eventId: 'm', itemId: 'a', name: 'Tissue', net: 20 }]
+  assert.equal(consumableForecast({ events, usage, attendance: 2000, location: '', perDay: true }).rows[0].predicted, 10)
+  assert.equal(consumableForecast({ events, usage, attendance: 2000, location: '' }).rows[0].predicted, 20)
+})
+
+test('days and shifts are optional, validated, and older records count as one', () => {
+  assert.deepEqual(readDetails({ days: 2, shifts: 4 }).value, { days: 2, shifts: 4 })
+  assert.equal(readDetails({ days: 1, shifts: '' }).value, null)
+  assert.ok(readDetails({ days: 0 }).error)
+  assert.ok(readDetails({ shifts: 500 }).error)
+  assert.equal(daysOf({}), 1)
+  assert.equal(shiftsOf({ phases: { setup: { shifts: 6 } } }, 'setup'), 6)
 })

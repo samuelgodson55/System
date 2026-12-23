@@ -59,7 +59,7 @@ const issueWhole = (kit, sets, who) => withTransaction((c) => K.issueWholeKit(c,
 const people = async (kit) => (await query(`SELECT DISTINCT recipient FROM transactions WHERE item_id = $1`, [kit.id])).rows.map((r) => r.recipient)
 
 // ---- place: changed with Move, never with an edit ----
-test('an edit cannot change where an issue / return went; the same value, other lines and receipts are fine', () => {
+test('an edit cannot change where an issue / return went; the same value, other lines and receipts are fine', opts, () => {
   const issue = { type: 'issue', source: 'site', event_id: null }
   assert.throws(() => L.assertPlaceUnchanged(issue, { ...issue, event_id: 'e1', source: 'event' }), /Use “Move”/)
   assert.throws(() => L.assertPlaceUnchanged({ ...issue, source: 'event', event_id: 'e1' }, { ...issue, event_id: null, source: 'site' }), /Use “Move”/)

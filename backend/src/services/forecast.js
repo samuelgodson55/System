@@ -12,13 +12,22 @@
 
 import { createHash } from 'node:crypto'
 
-export const CREW_ROLES = ['security', 'fm', 'hse', 'hvac', 'plumbing', 'electrical', 'generator', 'cleaners']
+export const CREW_ROLES = ['security', 'fm', 'hse', 'firstaid', 'hvac', 'plumbing', 'electrical', 'generator', 'cleaners']
 export const TECH_ROLES = ['hvac', 'plumbing', 'electrical', 'generator']
 /** The work periods around the event. 'event' is the event day itself (stored in `crew`, as before). */
 export const PHASE_KEYS = ['setup', 'teardown']
 export const MAX_PHASE_HOURS = 14 * 24
 
 const r4 = (n) => Math.round(n * 10000) / 10000
+
+/**
+ * How many days a past event ran, and how many shifts its recorded crew numbers add up. Both are 1 unless someone said
+ * otherwise, so older records behave exactly as before. With them, a 2-day event recorded as totals is learned from as
+ * "per shift" people and "per day" consumables instead of being mistaken for a one-day event twice the size.
+ */
+const atLeast1 = (v) => (Number.isInteger(Number(v)) && Number(v) >= 1 ? Number(v) : 1)
+export const daysOf = (e) => atLeast1(e?.phases?.event?.days)
+export const shiftsOf = (e, phase = 'event') => atLeast1(e?.phases?.[phase]?.shifts)
 
 export const normLocation = (s) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
 
@@ -246,7 +255,7 @@ export function chooseModel(entries) {
  * only:    optional Set of item ids; rows are built just for those (each row depends only on its own item's history and on
  *          the chosen events, so it is identical to the row of a full run; the backtest uses this to skip unneeded work)
  */
-export function consumableForecast({ events, usage, attendance, location, asOf = Date.now(), only = null }) {
+export function consumableForecast({ events, usage, attendance, location, asOf = Date.now(), only = null, perDay = false }) {
   const used = new Set(usage.map((u) => u.eventId))
   const eligible = events.filter((e) => used.has(e.id) && e.attendance > 0)
   const basis = pickBasis(eligible, location)
@@ -256,17 +265,19 @@ export function consumableForecast({ events, usage, attendance, location, asOf =
   const items = new Map()
   for (const u of usage) {
     const ev = byId.get(u.eventId)
-    const net = Number(u.net)
+    // event-day usage of a multi-day event is learned per day (attendance is guests per day)
+    const net = Number(u.net) / (ev && perDay ? daysOf(ev) : 1)
     if (!ev || !(net > 0)) continue
     if (only && !only.has(u.itemId)) continue
     let rec = items.get(u.itemId)
     if (!rec) {
-      rec = { itemId: u.itemId, sku: u.sku, name: u.name, baseUnitId: u.baseUnitId || null, entries: [], rates: [], dates: [] }
+      rec = { itemId: u.itemId, sku: u.sku, name: u.name, baseUnitId: u.baseUnitId || null, entries: [], rates: [], dates: [], evidence: [] }
       items.set(u.itemId, rec)
     }
     rec.entries.push({ amount: net, att: ev.attendance, w: weightOf.get(ev.id) })
     rec.dates.push(dateMs(ev.startDate))
     rec.rates.push(net / ev.attendance)
+    rec.evidence.push({ eventId: ev.id, used: r4(Number(u.net)), days: perDay ? daysOf(ev) : 1, attendance: ev.attendance })
   }
 
   const rows = [...items.values()]
@@ -303,6 +314,7 @@ export function consumableForecast({ events, usage, attendance, location, asOf =
         outOf: chances,
         frequency: r4(frequency),
         occasional,
+        evidence: r.evidence,
         ...(clamped ? { outliers: clamped } : {}),
       }
     })
@@ -366,7 +378,7 @@ export function clockHours(p) {
   if (!a || !b) return null
   const from = Number(a[1]) * 60 + Number(a[2])
   const to = Number(b[1]) * 60 + Number(b[2])
-  if (from === to) return null
+  // the same start and end time is a full day (07:00 to 07:00 the next morning = 24 hours)
   return (to > from ? to - from : to + 1440 - from) / 60
 }
 
@@ -384,17 +396,36 @@ export function hoursFactor(planned, past) {
   return { factor, capped: factor !== raw }
 }
 
-/** Validate the event-day times from a request: { startTime, endTime } as HH:MM. Returns { error } or { value } (null = none). */
+const MAX_DAYS = 31
+const MAX_SHIFTS = 93
+/** An optional whole number from 1 to max: { value } (null when empty) or { error }. */
+const readCount = (v, max, label) => {
+  if (v === undefined || v === null || v === '') return { value: null }
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 1 && n <= max ? { value: n } : { error: `${label} must be a whole number from 1 to ${max}` }
+}
+
+/**
+ * Validate the event-day details from a request: { startTime, endTime } as HH:MM, plus optionally `days` (how long the
+ * event ran) and `shifts` (how many shifts the recorded crew numbers add up). Returns { error } or { value } (null = none).
+ */
 export function readEventTimes(input) {
   if (input === undefined || input === null || input === '') return { value: null }
   if (typeof input !== 'object' || Array.isArray(input)) return { error: 'Event-day times are not valid' }
   const given = ['startTime', 'endTime'].filter((k) => input[k] !== undefined && input[k] !== null && input[k] !== '')
-  if (!given.length) return { value: null }
-  if (given.length !== 2) return { error: 'Event day: enter both the start and end time, or leave them both empty' }
-  const value = { startTime: String(input.startTime).trim(), endTime: String(input.endTime).trim() }
-  if (!HM.test(value.startTime) || !HM.test(value.endTime)) return { error: 'Event day: the times are not valid' }
-  if (value.startTime === value.endTime) return { error: 'Event day: the start and end time are the same' }
-  return { value }
+  const value = {}
+  if (given.length) {
+    if (given.length !== 2) return { error: 'Event day: enter both the start and end time, or leave them both empty' }
+    value.startTime = String(input.startTime).trim()
+    value.endTime = String(input.endTime).trim()
+    if (!HM.test(value.startTime) || !HM.test(value.endTime)) return { error: 'Event day: the times are not valid' }
+  }
+  for (const [key, max, label] of [['days', MAX_DAYS, 'Days'], ['shifts', MAX_SHIFTS, 'Shifts covered']]) {
+    const r = readCount(input[key], max, label)
+    if (r.error) return { error: `Event day: ${r.error}` }
+    if (r.value > 1) value[key] = r.value
+  }
+  return { value: Object.keys(value).length ? value : null }
 }
 
 /** The crew an event recorded for a phase: 'event' (default) is `crew`; 'setup' / 'teardown' live in `phases`. */
@@ -417,11 +448,16 @@ export function crewForecast({ events, attendance, location, phase = 'event', ho
     let cappedEvents = 0
     const entries = [] // crew scaled to the planned hours when adjusting, with the event's attendance and recency weight
     const rates = []
+    const evidence = []
     for (const e of basis.events) {
-      const v = crewOf(e, phase)?.[role]
-      if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) continue
-      // an event without recorded hours is used as it is (factor 1): it still counts, it just cannot be scaled
-      const f = planned ? hoursFactor(planned, recordedHours(e, phase)) : null
+      const recorded = crewOf(e, phase)?.[role]
+      if (recorded === null || recorded === undefined || recorded === '' || !Number.isFinite(Number(recorded))) continue
+      const shifts = shiftsOf(e, phase)
+      const v = Number(recorded) / shifts // people on one shift
+      evidence.push({ eventId: e.id, recorded: Number(recorded), shifts, attendance: e.attendance })
+      // an event without recorded hours is used as it is (factor 1): it still counts, it just cannot be scaled.
+      // Hours of a record that adds up several shifts say nothing about one shift, so it is not scaled either.
+      const f = planned && shifts === 1 ? hoursFactor(planned, recordedHours(e, phase)) : null
       const k = f ? f.factor : 1
       if (f) {
         scaledEvents++
@@ -447,6 +483,7 @@ export function crewForecast({ events, attendance, location, phase = 'event', ho
       high: Math.ceil((flat ? Math.max(...amounts) : Math.max(...rates) * attendance) - 1e-9),
       model,
       basedOn: rates.length,
+      evidence,
       ...((flat ? mean.clamped : clamped) ? { outliers: flat ? mean.clamped : clamped } : {}),
     }
     if (planned) row.hours = { planned, scale: raw > 0 ? Math.round((total / raw) * 100) / 100 : 1, scaledFrom: scaledEvents, capped: cappedEvents }
@@ -530,6 +567,9 @@ export function readPhases(input) {
     const { error, value: crew } = readCrew(raw.crew)
     if (error) return { error: `${label[key]} - ${error}` }
     if (crew) phase.crew = crew
+    const shifts = readCount(raw.shifts, MAX_SHIFTS, 'Shifts covered')
+    if (shifts.error) return { error: `${label[key]}: ${shifts.error}` }
+    if (shifts.value > 1 && Object.keys(phase).length) phase.shifts = shifts.value
     if (Object.keys(phase).length) out[key] = phase
   }
   return { value: Object.keys(out).length ? out : null }
@@ -575,9 +615,9 @@ export function consumableBacktest({ events, usage, asOf = Date.now() }) {
   for (const e of eligible) {
     const held = byEvent.get(e.id) || []
     // only what this event really used can be compared, so rows for other items are not built at all
-    const f = consumableForecast({ events: eligible.filter((x) => x.id !== e.id), usage, attendance: e.attendance, location: e.location, asOf, only: new Set(held.map((u) => u.itemId)) })
+    const f = consumableForecast({ events: eligible.filter((x) => x.id !== e.id), usage, attendance: e.attendance, location: e.location, asOf, only: new Set(held.map((u) => u.itemId)), perDay: true })
     const predicted = new Map(f.rows.map((r) => [r.itemId, r.predicted]))
-    for (const u of held) if (predicted.has(u.itemId)) pairs.push({ predicted: predicted.get(u.itemId), actual: Number(u.net) })
+    for (const u of held) if (predicted.has(u.itemId)) pairs.push({ predicted: predicted.get(u.itemId), actual: Number(u.net) / daysOf(e) })
   }
   return summariseBacktest(pairs)
 }
@@ -591,7 +631,7 @@ export function crewBacktest({ events, asOf = Date.now() }) {
     const f = crewForecast({ events: eligible.filter((x) => x.id !== e.id), attendance: e.attendance, location: e.location, asOf })
     for (const r of f.rows) {
       const actual = e.crew[r.role]
-      if (r.predicted !== null && actual !== null && actual !== undefined && actual !== '' && Number.isFinite(Number(actual))) pairs.push({ predicted: r.predicted, actual: Number(actual) })
+      if (r.predicted !== null && actual !== null && actual !== undefined && actual !== '' && Number.isFinite(Number(actual))) pairs.push({ predicted: r.predicted, actual: Number(actual) / shiftsOf(e) })
     }
   }
   return summariseBacktest(pairs)
@@ -611,7 +651,7 @@ function accuracyKey(events, usage, day) {
   h.update(`day:${day}\n`)
   for (const e of events) {
     const d = e.startDate instanceof Date ? e.startDate.getTime() : e.startDate
-    h.update(`${e.id}|${e.attendance}|${e.location ?? ''}|${d ?? ''}|${JSON.stringify(e.crew ?? null)}\n`)
+    h.update(`${e.id}|${e.attendance}|${e.location ?? ''}|${d ?? ''}|${JSON.stringify(e.crew ?? null)}|${daysOf(e)}|${shiftsOf(e)}\n`)
   }
   h.update('usage\n')
   for (const u of usage) h.update(`${u.eventId}|${u.itemId}|${u.net}\n`)

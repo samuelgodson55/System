@@ -180,11 +180,10 @@ test('stock that has since been issued cannot be taken off the shelf again', opt
   assert.deepEqual(await state(kit), snapshot)
 })
 
-test('"Undo" and non-administrators still cannot touch kit lines', opts, async () => {
+test('non-administrators still cannot delete kit lines', opts, async () => {
   const kit = await makeKit(2)
   const { parent } = await issueWhole(kit, 1)
   const snapshot = await state(kit)
-  assert.match(await refused(() => remove(parent.id, admin, 'undo')), /^400 Kit transactions cannot be deleted/)
   assert.match(await refused(() => remove(parent.id, { role: 'staff', name: 'tester' }, 'delete')), /^400 Kit transactions cannot be deleted/)
   assert.deepEqual(await state(kit), snapshot)
 })

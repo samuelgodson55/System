@@ -358,6 +358,9 @@ CREATE TABLE IF NOT EXISTS recipients (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_recipients_name ON recipients (lower(name));
+-- When a person was switched to their current department WITHOUT moving their past records: records from before
+-- this moment under another department are intentional, not a mistake to repair. NULL = never (nothing changes).
+ALTER TABLE recipients ADD COLUMN IF NOT EXISTS department_since TIMESTAMPTZ;
 -- ---- integrity & speed (additive; nothing existing is rewritten) ----------------------------------
 -- Stock can never be negative. Added only when no row breaks it today, so an install that already holds
 -- a bad number keeps starting (it is skipped, not failed) and can be fixed first.
@@ -505,6 +508,19 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS issue_hold BOOLEAN;
 ALTER TABLE items ADD COLUMN IF NOT EXISTS issue_hold_reason VARCHAR(300);
 ALTER TABLE items ADD COLUMN IF NOT EXISTS issue_hold_by VARCHAR(120);
 ALTER TABLE items ADD COLUMN IF NOT EXISTS issue_hold_at TIMESTAMPTZ;
+-- when a kit's pieces were last added, removed or re-counted: "Undo" refuses entries recorded before that
+ALTER TABLE items ADD COLUMN IF NOT EXISTS kit_contents_changed_at TIMESTAMPTZ;
+
+-- stock saves already booked (kit and single item), so a retry after a lost answer is not booked twice (services/saveOnce.js)
+CREATE TABLE IF NOT EXISTS kit_save_requests (
+  user_key    TEXT NOT NULL,
+  request_id  TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  response    JSONB,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_key, request_id)
+);
+CREATE INDEX IF NOT EXISTS kit_save_requests_created_idx ON kit_save_requests (created_at);
 
 -- ---- stock counts (physical count, e.g. month end) -------------------------------------------------------------------
 -- A count session lists every item of a site, records what was physically counted, and - once an administrator approves -

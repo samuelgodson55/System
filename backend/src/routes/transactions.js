@@ -17,6 +17,7 @@ import { RECEIVE_SOURCE, canonicalDepartment, readPartsDetails, prepareKitReceip
 import { OUTCOME_SOURCES, REGISTER_SOURCES, REPAIRED_SOURCE } from '../services/replacedParts.js'
 import { bulkIssue, bulkReceive } from '../services/bulk.js'
 import { runOnce } from '../services/idempotency.js'
+import { saveOnce } from '../services/saveOnce.js'
 import { readEventPhase, tagEventPhase, withReturnPhases } from '../services/eventPhase.js'
 import { reverseLedgerLines, MAX_UNDO_LINES } from '../services/undo.js'
 import { assertPlaceUnchanged, handOver, sameSaveLines } from '../services/ledgerEdit.js'
@@ -544,31 +545,35 @@ function kitHandler(fn, label, { saveRecipient = false } = {}) {
   return async (req, res) => {
     try {
       const result = await withTransaction(stamped(req, async (client) => {
-        const b = req.body || {}
-        if (FAULT_SOURCES.includes(b.source)) throw new HttpError(400, 'Invalid source')
-        if (!isUuid(b.itemId)) throw new HttpError(404, 'Item not found')
-        // the kit and any event it is booked against must belong to this request's site
-        await assertItemsInSite(client, req.siteId, [b.itemId], (m) => new HttpError(404, m))
-        if (b.eventId) {
-          if (!isUuid(b.eventId)) throw new HttpError(400, 'Invalid event')
-          await assertEventInSite(client, req.siteId, b.eventId, (m) => new HttpError(400, m))
-        }
-        let recipient = clean(b.recipient)
-        let department = clean(b.department)
-        if (saveRecipient && recipient) {
-          // add a new recipient to the pick-list / re-use the saved spelling (before any item row is locked)
-          const r = await ensureRecipient(client, recipient, department)
-          recipient = r.name
-          department = r.department
-        }
-        // Kits are counted in complete sets / single pieces, never in packs or cartons, so a
-        // unit is not recorded (it would not be converted and would mislabel the quantity).
-        return fn(client, {
-          ...b,
-          unitId: undefined,
-          recipient,
-          department,
-          performedBy: req.user?.name || 'Unknown',
+        const { requestId, ...b } = req.body || {}
+        const content = { route: req.path, siteId: req.siteId, body: b }
+        const userKey = String(req.user?.id || req.user?.username || req.user?.name || 'user')
+        return saveOnce(client, { userKey, requestId, content }, async () => {
+          if (FAULT_SOURCES.includes(b.source)) throw new HttpError(400, 'Invalid source')
+          if (!isUuid(b.itemId)) throw new HttpError(404, 'Item not found')
+          // the kit and any event it is booked against must belong to this request's site
+          await assertItemsInSite(client, req.siteId, [b.itemId], (m) => new HttpError(404, m))
+          if (b.eventId) {
+            if (!isUuid(b.eventId)) throw new HttpError(400, 'Invalid event')
+            await assertEventInSite(client, req.siteId, b.eventId, (m) => new HttpError(400, m))
+          }
+          let recipient = clean(b.recipient)
+          let department = clean(b.department)
+          if (saveRecipient && recipient) {
+            // add a new recipient to the pick-list / re-use the saved spelling (before any item row is locked)
+            const r = await ensureRecipient(client, recipient, department)
+            recipient = r.name
+            department = r.department
+          }
+          // Kits are counted in complete sets / single pieces, never in packs or cartons, so a
+          // unit is not recorded (it would not be converted and would mislabel the quantity).
+          return fn(client, {
+            ...b,
+            unitId: undefined,
+            recipient,
+            department,
+            performedBy: req.user?.name || 'Unknown',
+          })
         })
       }))
       res.status(201).json(result)
@@ -693,144 +698,148 @@ router.post('/', requireStockOperator, async (req, res) => {
     }
 
     const result = await withTransaction(stamped(req, async (client) => {
-      // parts handed back by a department: tidy the department spelling and read the repair details
-      let parts = { equipment: null, reference: null, counterparty: null }
-      if (type === 'receive' && source === RECEIVE_SOURCE) {
-        department = await canonicalDepartment(client, department)
-        if (!department) throw new HttpError(400, 'Enter the department the parts came from')
-        parts = readPartsDetails(req.body)
-      }
-      if (type === 'issue') {
-        // add a new recipient to the pick-list / re-use the saved spelling (before any item row is locked)
-        const r = await ensureRecipient(client, recipient, department)
-        recipient = r.name
-        department = r.department
-      }
-      const itemRes = await client.query(
-        `SELECT i.id, i.quantity, i.item_type, bu.abbreviation AS base_abbr
-         FROM items i LEFT JOIN units bu ON bu.id = i.base_unit_id
-         WHERE i.id = $1 AND i.site_id = $2 FOR UPDATE OF i`,
-        [itemId, req.siteId]
-      )
-      if (!itemRes.rows.length) {
-        const err = new Error('Item not found')
-        err.status = 404
-        throw err
-      }
-      const item = itemRes.rows[0]
-      // stock on hold (e.g. recovered parts waiting for disposal) is never issued; receiving and returning are unaffected
-      if (type === 'issue') await assertIssuable(client, itemId)
-      if (eventId) await assertEventInSite(client, req.siteId, eventId, (m) => new HttpError(400, m))
-
-      // The unit must be one that applies to this item. The server works out the base
-      // quantity itself from the item's conversion factor, so a wrong or stale browser
-      // can never put the wrong number into stock.
-      const factor = await resolveUnitFactor(client, itemId, unitId)
-      const hasUnitQty = !(unitQuantity === undefined || unitQuantity === null || unitQuantity === '')
-      // With a unit and a unit quantity the server converts. With a unit but only a base
-      // `quantity`, keep the base quantity and work the unit quantity out from it, so the
-      // ledger never says "5 cartons" for what was really 5 pieces.
-      // Base quantities keep 10 decimals (1 piece = 1/48 pack = 0.0208333333); 4 would turn 48 pieces into 0.9984 pack.
-      const qty = unitId && hasUnitQty ? roundQty(uQty * factor) : roundQty(Number(quantity))
-      const unitQty = unitId && !hasUnitQty ? Math.round((qty / factor) * 10000) / 10000 : uQty
-      if (!Number.isFinite(qty) || qty <= 0) {
-        const err = new Error('Quantity must be a number greater than 0')
-        err.status = 400
-        throw err
-      }
-
-      // Kits that list their contents must be issued/returned through the kit endpoints
-      // so that every piece is traced. (Receiving whole sets is fine here.)
-      if (item.item_type === 'kit' && type !== 'receive' && (await activeComponentCount(client, itemId)) > 0) {
-        const err = new Error('This kit lists its contents – issue or return it as a whole kit or by piece')
-        err.status = 400
-        throw err
-      }
-
-      if (type === 'issue' && qty > Number(item.quantity) + QTY_EPSILON) {
-        const err = new Error(`Insufficient stock. Available: ${Math.round(Number(item.quantity) * 10000) / 10000}${item.base_abbr ? ` ${item.base_abbr}` : ''}`)
-        err.status = 400
-        throw err
-      }
-
-      if (type === 'return') {
-        // Consumables may come back too (wrong item issued, unopened pack, ...). The cap below
-        // is what that person was issued minus what they already returned.
-        if (!recipient) {
-          const err = new Error('Recipient is required for returns')
-          err.status = 400
+      const { requestId, ...content } = req.body
+      const userKey = String(req.user?.id || req.user?.username || req.user?.name || 'user')
+      return saveOnce(client, { userKey, requestId, content: { route: '/', siteId: req.siteId, body: content } }, async () => {
+        // parts handed back by a department: tidy the department spelling and read the repair details
+        let parts = { equipment: null, reference: null, counterparty: null }
+        if (type === 'receive' && source === RECEIVE_SOURCE) {
+          department = await canonicalDepartment(client, department)
+          if (!department) throw new HttpError(400, 'Enter the department the parts came from')
+          parts = readPartsDetails(req.body)
+        }
+        if (type === 'issue') {
+          // add a new recipient to the pick-list / re-use the saved spelling (before any item row is locked)
+          const r = await ensureRecipient(client, recipient, department)
+          recipient = r.name
+          department = r.department
+        }
+        const itemRes = await client.query(
+          `SELECT i.id, i.quantity, i.item_type, bu.abbreviation AS base_abbr
+           FROM items i LEFT JOIN units bu ON bu.id = i.base_unit_id
+           WHERE i.id = $1 AND i.site_id = $2 FOR UPDATE OF i`,
+          [itemId, req.siteId]
+        )
+        if (!itemRes.rows.length) {
+          const err = new Error('Item not found')
+          err.status = 404
           throw err
         }
-        // Cap return at outstanding for this recipient
-        const outstanding = await returnableBalance(client, itemId, recipient, department)
-        if (qty > outstanding + QTY_EPSILON) {
-          const err = new Error(
-            `Cannot return more than outstanding (${Math.round(outstanding * 10000) / 10000}) for ${recipient}`
-          )
+        const item = itemRes.rows[0]
+        // stock on hold (e.g. recovered parts waiting for disposal) is never issued; receiving and returning are unaffected
+        if (type === 'issue') await assertIssuable(client, itemId)
+        if (eventId) await assertEventInSite(client, req.siteId, eventId, (m) => new HttpError(400, m))
+
+        // The unit must be one that applies to this item. The server works out the base
+        // quantity itself from the item's conversion factor, so a wrong or stale browser
+        // can never put the wrong number into stock.
+        const factor = await resolveUnitFactor(client, itemId, unitId)
+        const hasUnitQty = !(unitQuantity === undefined || unitQuantity === null || unitQuantity === '')
+        // With a unit and a unit quantity the server converts. With a unit but only a base
+        // `quantity`, keep the base quantity and work the unit quantity out from it, so the
+        // ledger never says "5 cartons" for what was really 5 pieces.
+        // Base quantities keep 10 decimals (1 piece = 1/48 pack = 0.0208333333); 4 would turn 48 pieces into 0.9984 pack.
+        const qty = unitId && hasUnitQty ? roundQty(uQty * factor) : roundQty(Number(quantity))
+        const unitQty = unitId && !hasUnitQty ? Math.round((qty / factor) * 10000) / 10000 : uQty
+        if (!Number.isFinite(qty) || qty <= 0) {
+          const err = new Error('Quantity must be a number greater than 0')
           err.status = 400
           throw err
         }
 
-        // Always attribute the return to the original issue context(s) via FIFO so
-        // event history and the SOURCE column stay accurate. Client-supplied
-        // source/eventId are ignored for returns – forcing "site" (or the wrong
-        // event) was causing returns to disappear from event logs and show the
-        // wrong SOURCE on item history.
-        // a return also takes the period (set-up / event day / tear-down) of the issue it gives back, when that has one
-        const slices = await withReturnPhases(client, {
-          itemId, recipient, department, slices: await resolveReturnAttribution(client, itemId, recipient, department, qty),
-        })
-
-        await applyStockDelta(client, itemId, qty, { clampAtZero: true })
-
-        // Scale unit_quantity proportionally across slices when the client sent one.
-        const totalBase = qty
-        let firstRow = null
-        const allIds = []
-        for (const slice of slices) {
-          const sliceUnitQty = totalBase > QTY_EPSILON
-            ? Math.round((unitQty * (slice.quantity / totalBase)) * 10000) / 10000
-            : unitQty
-          const txnRes = await client.query(
-            `INSERT INTO transactions
-             (item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor, recipient, department, notes, performed_by)
-             VALUES ($1,'return',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-            [
-              itemId, slice.quantity, unitId || null, sliceUnitQty,
-              slice.source, slice.eventId, vendor || null,
-              recipient || null, department || null, notes || null,
-              req.user?.name || 'Unknown',
-            ]
-          )
-          if (slice.eventPhase && (await tagEventPhase(client, [txnRes.rows[0].id], slice.eventPhase))) txnRes.rows[0].event_phase = slice.eventPhase
-          if (!firstRow) firstRow = txnRes.rows[0]
-          allIds.push(txnRes.rows[0].id)
+        // Kits that list their contents must be issued/returned through the kit endpoints
+        // so that every piece is traced. (Receiving whole sets is fine here.)
+        if (item.item_type === 'kit' && type !== 'receive' && (await activeComponentCount(client, itemId)) > 0) {
+          const err = new Error('This kit lists its contents – issue or return it as a whole kit or by piece')
+          err.status = 400
+          throw err
         }
-        // a return can be split over several ledger lines (one per original issue context): "Undo" needs all of them
-        return { ...firstRow, _ids: allIds }
-      }
 
-      let delta = 0
-      if (type === 'receive') delta = qty
-      else if (type === 'issue') delta = -qty
+        if (type === 'issue' && qty > Number(item.quantity) + QTY_EPSILON) {
+          const err = new Error(`Insufficient stock. Available: ${Math.round(Number(item.quantity) * 10000) / 10000}${item.base_abbr ? ` ${item.base_abbr}` : ''}`)
+          err.status = 400
+          throw err
+        }
 
-      await applyStockDelta(client, itemId, delta, { clampAtZero: true })
+        if (type === 'return') {
+          // Consumables may come back too (wrong item issued, unopened pack, ...). The cap below
+          // is what that person was issued minus what they already returned.
+          if (!recipient) {
+            const err = new Error('Recipient is required for returns')
+            err.status = 400
+            throw err
+          }
+          // Cap return at outstanding for this recipient
+          const outstanding = await returnableBalance(client, itemId, recipient, department)
+          if (qty > outstanding + QTY_EPSILON) {
+            const err = new Error(
+              `Cannot return more than outstanding (${Math.round(outstanding * 10000) / 10000}) for ${recipient}`
+            )
+            err.status = 400
+            throw err
+          }
 
-      const txnRes = await client.query(
-        `INSERT INTO transactions
-         (item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor, recipient, department, notes, performed_by,
-          equipment, reference, counterparty)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-        [
-          itemId, type, qty, unitId || null, unitQty,
-          source || null, eventId || null, vendor || null,
-          recipient || null, department || null, notes || null,
-          req.user?.name || 'Unknown',
-          parts.equipment, parts.reference, parts.counterparty,
-        ]
-      )
-      if (eventPhase && (await tagEventPhase(client, [txnRes.rows[0].id], eventPhase))) txnRes.rows[0].event_phase = eventPhase
-      return txnRes.rows[0]
+          // Always attribute the return to the original issue context(s) via FIFO so
+          // event history and the SOURCE column stay accurate. Client-supplied
+          // source/eventId are ignored for returns – forcing "site" (or the wrong
+          // event) was causing returns to disappear from event logs and show the
+          // wrong SOURCE on item history.
+          // a return also takes the period (set-up / event day / tear-down) of the issue it gives back, when that has one
+          const slices = await withReturnPhases(client, {
+            itemId, recipient, department, slices: await resolveReturnAttribution(client, itemId, recipient, department, qty),
+          })
+
+          await applyStockDelta(client, itemId, qty, { clampAtZero: true })
+
+          // Scale unit_quantity proportionally across slices when the client sent one.
+          const totalBase = qty
+          let firstRow = null
+          const allIds = []
+          for (const slice of slices) {
+            const sliceUnitQty = totalBase > QTY_EPSILON
+              ? Math.round((unitQty * (slice.quantity / totalBase)) * 10000) / 10000
+              : unitQty
+            const txnRes = await client.query(
+              `INSERT INTO transactions
+               (item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor, recipient, department, notes, performed_by)
+               VALUES ($1,'return',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+              [
+                itemId, slice.quantity, unitId || null, sliceUnitQty,
+                slice.source, slice.eventId, vendor || null,
+                recipient || null, department || null, notes || null,
+                req.user?.name || 'Unknown',
+              ]
+            )
+            if (slice.eventPhase && (await tagEventPhase(client, [txnRes.rows[0].id], slice.eventPhase))) txnRes.rows[0].event_phase = slice.eventPhase
+            if (!firstRow) firstRow = txnRes.rows[0]
+            allIds.push(txnRes.rows[0].id)
+          }
+          // a return can be split over several ledger lines (one per original issue context): "Undo" needs all of them
+          return { ...firstRow, _ids: allIds }
+        }
+
+        let delta = 0
+        if (type === 'receive') delta = qty
+        else if (type === 'issue') delta = -qty
+
+        await applyStockDelta(client, itemId, delta, { clampAtZero: true })
+
+        const txnRes = await client.query(
+          `INSERT INTO transactions
+           (item_id, type, quantity, unit_id, unit_quantity, source, event_id, vendor, recipient, department, notes, performed_by,
+            equipment, reference, counterparty)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+          [
+            itemId, type, qty, unitId || null, unitQty,
+            source || null, eventId || null, vendor || null,
+            recipient || null, department || null, notes || null,
+            req.user?.name || 'Unknown',
+            parts.equipment, parts.reference, parts.counterparty,
+          ]
+        )
+        if (eventPhase && (await tagEventPhase(client, [txnRes.rows[0].id], eventPhase))) txnRes.rows[0].event_phase = eventPhase
+        return txnRes.rows[0]
+      })
     }))
 
     // `ids` = every ledger line this request wrote (a return can be split over several), for "Undo"
@@ -846,7 +855,7 @@ router.post('/', requireStockOperator, async (req, res) => {
 /**
  * "Undo" for the notice shown after a save: take back lines this request's user just recorded.
  *  POST /undo  { ids: [uuid, ...] }   (everything the save returned: one id, or one per line of a batch)
- * Only the person who recorded them (or an administrator), only within a few minutes, only plain items,
+ * Only the person who recorded them (or an administrator), only within a few minutes (a kit entry goes with all its pieces),
  * and only while the history still allows it (see services/undo.js). All-or-nothing.
  */
 router.post('/undo', requireStockOperator, async (req, res) => {

@@ -225,6 +225,8 @@ export async function retirePieceEvents(client, kitId, { kind, sets, lines }) {
        FROM kit_piece_events e
        WHERE e.kit_id = $1 AND e.kind = $2
          AND (e.txn_ids && $3::uuid[]
+              -- a note whose lines were all removed earlier, when another entry still needed its set open
+              OR (e.txn_ids IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = ANY(e.txn_ids)))
               OR (e.txn_ids IS NULL AND EXISTS (
                     SELECT 1 FROM unnest($4::text[], $5::timestamptz[]) AS d(by, at)
                     WHERE d.at = e.created_at AND d.by IS NOT DISTINCT FROM e.performed_by)))
@@ -692,6 +694,12 @@ export async function syncComponents(client, kitId, list) {
     if (Number(rows[0].out) > 0) {
       throw new HttpError(409, 'Sets of this kit are currently issued out. Return them before changing what is in the kit (names and notes can still be edited).')
     }
+  }
+
+  // noted so that "Undo" refuses entries recorded against the old contents (names and notes do not count).
+  // clock_timestamp(), not NOW(): a save that committed while this edit was waiting must still count as older.
+  if (removed.length || added.length || requantified.length) {
+    await client.query('UPDATE items SET kit_contents_changed_at = clock_timestamp() WHERE id = $1', [kitId])
   }
 
   for (const c of removed) {

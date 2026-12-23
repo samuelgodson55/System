@@ -23,7 +23,7 @@ import { pool } from '../db/pool.js'
 import { HttpError } from './kits.js'
 import { wordSearchClause, isUuid } from '../middleware/validate.js'
 
-const LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('recipients_write'))"
+export const LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('recipients_write'))"
 const SYNC_EVERY_MS = 5 * 60 * 1000
 
 export const normName = (v) => String(v ?? '').trim().replace(/\s+/g, ' ')
@@ -226,10 +226,20 @@ export async function recipientLedgerDepartments(id) {
      ORDER BY MAX(created_at) DESC`,
     [cur.rows[0].name]
   )
+  // records left in an old department ON PURPOSE (a "leave history" switch) are not a split to repair
+  const since = cur.rows[0].department_since ? new Date(cur.rows[0].department_since) : null
+  const saved = (cur.rows[0].department || '').toLowerCase()
+  const departments = rows.map((r) => ({
+    department: r.department,
+    lines: r.lines,
+    lastActivity: r.last_activity,
+    settled: !!since && r.department.toLowerCase() !== saved && new Date(r.last_activity) < since,
+  }))
+  const active = departments.filter((d) => !d.settled)
   return {
     recipient: mapRecipient(cur.rows[0]),
-    departments: rows.map((r) => ({ department: r.department, lines: r.lines, lastActivity: r.last_activity })),
-    split: rows.length > 1 || (rows.length === 1 && (rows[0].department || '') !== (cur.rows[0].department || '')),
+    departments,
+    split: active.length > 1 || (active.length === 1 && active[0].department !== (cur.rows[0].department || '')),
   }
 }
 
@@ -240,6 +250,7 @@ export async function listDepartmentConflicts() {
             array_agg(DISTINCT COALESCE(NULLIF(btrim(t.department), ''), '(none)')) AS ledger_departments
      FROM recipients r
      JOIN transactions t ON lower(btrim(t.recipient)) = lower(r.name)
+                         AND (r.department_since IS NULL OR t.created_at >= r.department_since)
      GROUP BY r.id, r.name, r.department
      HAVING COUNT(DISTINCT COALESCE(NULLIF(btrim(t.department), ''), '')) > 1
          OR (r.department IS NOT NULL

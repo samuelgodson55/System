@@ -9,6 +9,7 @@ import {
   listDepartments, renameDepartment, mergeDepartments, listPeople, mergeRecipients,
 } from '../services/recipients.js'
 import { findDuplicateGroups, findDuplicateDepartments } from '../services/duplicateNames.js'
+import { previewDepartmentSwitch, switchDepartment, undoDepartmentSwitch } from '../services/departmentSwitch.js'
 
 const router = Router()
 router.use(authenticate)
@@ -134,6 +135,72 @@ router.post('/merge', requireAdmin, async (req, res) => {
     }))
   } catch (e) {
     fail(res, e, 'Failed to merge people')
+  }
+})
+
+/**
+ * GET /api/recipients/switch-preview?ids=a,b&department=Bar&applyToHistory=0|1   (admin only, read-only)
+ * What switching these people to a department would do: who, how many records move, what they still hold,
+ * and whether the department is new or looks like a mistyped copy of an existing one.
+ */
+router.get('/switch-preview', requireAdmin, async (req, res) => {
+  try {
+    const ids = String(req.query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+    res.json(await previewDepartmentSwitch({
+      ids, department: req.query.department, applyToHistory: !['0', 'false'].includes(String(req.query.applyToHistory)),
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to preview the department switch')
+  }
+})
+
+/**
+ * POST /api/recipients/switch-department { ids[], department, applyToHistory?, expected?: [{ id, department }] }   (admin only)
+ * Moves people to another department together with their past records (one person, one department), in one
+ * transaction. The reply carries `undo` for POST /switch-department/undo.
+ */
+router.post('/switch-department', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const out = await switchDepartment(c, req.body || {})
+      const changed = out.people.filter((p) => p.changed)
+      for (const p of changed) {
+        await recordAudit(c, req, {
+          action: 'recipient.updated', entityType: 'recipient', entityId: p.id, entityLabel: p.name,
+          summary: p.previousDepartment
+            ? `Switched "${p.name}" from the department "${p.previousDepartment}" to "${out.department}"${out.applyToHistory ? '' : ' (past records left in the old department)'}`
+            : `Put "${p.name}" in the department "${out.department}"${out.applyToHistory ? '' : ' (past records left as they were)'}`,
+          changes: { Department: { from: p.previousDepartment || null, to: out.department } },
+          details: {
+            switched: true, ledgerLinesUpdated: p.linesUpdated, switchedWith: changed.length - 1,
+            appliedToHistory: out.applyToHistory,
+          },
+        })
+      }
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to switch department')
+  }
+})
+
+/** POST /api/recipients/switch-department/undo { switchedAt, moves[] }  (admin only) - exactly what the switch reply's `undo` holds */
+router.post('/switch-department/undo', requireAdmin, async (req, res) => {
+  try {
+    res.json(await withTransaction(async (c) => {
+      const out = await undoDepartmentSwitch(c, req.body || {})
+      for (const p of out.people) {
+        await recordAudit(c, req, {
+          action: 'recipient.updated', entityType: 'recipient', entityId: p.id, entityLabel: p.name,
+          summary: `Undid the department switch of "${p.name}": back to ${p.to ? `"${p.to}"` : 'no department'}`,
+          changes: { Department: { from: p.from || null, to: p.to || null } },
+          details: { switched: true, undone: true, ledgerLinesUpdated: p.linesRestored },
+        })
+      }
+      return out
+    }))
+  } catch (e) {
+    fail(res, e, 'Failed to undo the department switch')
   }
 })
 

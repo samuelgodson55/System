@@ -72,7 +72,7 @@ export function readSheet(input) {
 
   const dateFields = [
     ['startDate', 'The event start date'], ['endDate', 'The event end date'], ['mainDate', 'The day of the main event'],
-    ['setupDate', 'The set-up date'],
+    ['setupDate', 'The set-up date'], ['setupEndDate', 'The last set-up date'],
   ]
   for (const [k, label] of dateFields) {
     const v = dateOf(s[k])
@@ -82,6 +82,8 @@ export function readSheet(input) {
   if (out.startDate && out.endDate && out.endDate < out.startDate) return bad('The event end date is before its start date')
   if (out.mainDate && out.startDate && out.mainDate < out.startDate) return bad('The main event day is before the event starts')
   if (out.mainDate && out.endDate && out.mainDate > out.endDate) return bad('The main event day is after the event ends')
+
+  if (out.setupDate && out.setupEndDate && out.setupEndDate < out.setupDate) return bad('The last set-up day is before the first one')
 
   const timeFields = [
     ['startTime', 'The event start time'], ['endTime', 'The event end time'], ['powerOn', 'Power on'], ['powerOff', 'Power off'],
@@ -165,7 +167,9 @@ export function readSheet(input) {
   const tdTime = timeOf(td.time)
   if (tdDate === null) return bad('The tear-down date is not a real date')
   if (tdTime === null) return bad('The tear-down time must be HH:MM (24-hour)')
-  out.tearDown = { date: tdDate, time: tdTime, immediate: bool(td.immediate) }
+  const tdEnd = timeOf(td.endTime)
+  if (tdEnd === null) return bad('The tear-down end time must be HH:MM (24-hour)')
+  out.tearDown = { date: tdDate, time: tdTime, endTime: tdEnd, immediate: bool(td.immediate) }
 
   out.notes = block(s.notes)
   out.authorisedBy = line(s.authorisedBy, 80)

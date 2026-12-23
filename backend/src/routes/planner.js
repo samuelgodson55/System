@@ -45,7 +45,7 @@ import { computeCleaning, matchVenue, readPlan, LIMITS as PLAN_LIMITS } from '..
 import { adjustTotals, analyseCoverage, readAdjustments, readRequested } from '../services/cleaningGaps.js'
 import { MAX_LOG_BYTES, addEntry, analyseLapses, readEntry, readStore as readLogStore, serialiseStore as serialiseLogStore } from '../services/plannerLog.js'
 import { LIMITS as SHEET_LIMITS, readSheet, readStore, serialiseStore } from '../services/activationSheet.js'
-import { cachedAccuracy, consumableForecast, crewForecast, readCrew, readEventTimes, readPhases, splitUsageByPhase, MAX_PHASE_HOURS, PHASE_KEYS } from '../services/forecast.js'
+import { cachedAccuracy, consumableForecast, crewForecast, readCrew, readEventTimes, readPhases, shiftsOf, splitUsageByPhase, MAX_PHASE_HOURS, PHASE_KEYS } from '../services/forecast.js'
 import { isTimeZone } from '../services/timezones.js'
 
 const router = Router()
@@ -273,7 +273,7 @@ router.get('/forecast', async (req, res) => {
       attendance,
       location,
       consumables: {
-        ...consumableForecast({ events, usage, attendance, location }),
+        ...consumableForecast({ events, usage, attendance, location, perDay: true }),
         // what was used in the set-up / tear-down periods of past events (empty until their times were recorded)
         phases: Object.fromEntries(PHASE_KEYS.map((k) => [k, consumableForecast({ events, usage: phaseUsage[k], attendance, location })])),
       },
@@ -458,9 +458,11 @@ async function lapsesFor(siteId, entries, plan) {
   const eventIds = [...new Set(entries.map((e) => e.eventId).filter(Boolean))]
   const events = new Map()
   if (eventIds.length) {
-    const { rows } = await query('SELECT id, location, crew FROM events WHERE site_id = $1 AND id = ANY($2::uuid[])', [siteId, eventIds])
+    const ph = await hasPhases()
+    const { rows } = await query(`SELECT id, location, crew${ph ? ', phases' : ''} FROM events WHERE site_id = $1 AND id = ANY($2::uuid[])`, [siteId, eventIds])
     for (const r of rows) {
-      const c = Number(r.crew?.cleaners)
+      // the plan log compares people on one shift, so a record that adds up several shifts is divided back
+      const c = Math.round(Number(r.crew?.cleaners) / shiftsOf(r))
       events.set(r.id, { location: r.location || '', cleaners: r.crew?.cleaners !== undefined && r.crew?.cleaners !== null && Number.isInteger(c) ? c : null })
     }
   }
