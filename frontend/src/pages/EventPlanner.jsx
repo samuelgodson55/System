@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Calculator, ClipboardCheck, Copy, Mail, Plus, X, Info, Users, Save, Trash2, Moon, RotateCcw, Package } from 'lucide-react'
+import { Calculator, ClipboardCheck, Copy, Mail, Plus, X, Info, Users, Moon, RotateCcw, Package } from 'lucide-react'
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import { usePermissions } from '../hooks/usePermissions'
@@ -11,6 +11,8 @@ import DateInput from '../components/DateInput'
 import EventLocations from '../components/planner/EventLocations'
 import CleaningDeployment from '../components/planner/CleaningDeployment'
 import CleaningPlanEditor from '../components/planner/CleaningPlanEditor'
+import RecordNumbers from '../components/planner/RecordNumbers'
+import { useConfirm } from '../components/ConfirmProvider'
 import { breakdownLines, cleanersFor, venueFromLocations } from '../utils/cleaningPlan'
 import { takeHandoff } from '../utils/activationSheet'
 import { baseAbbr, fmtQty } from '../utils/units'
@@ -26,6 +28,7 @@ import {
   phaseHours,
   phaseProblem,
   suggestPhase,
+  addDays,
   copyRich,
   copyText,
   mailtoLink,
@@ -33,9 +36,9 @@ import {
   stockCheck,
   shortageText,
   eventsMissingNumbers,
-  technicalTotal,
   toCount,
 } from '../utils/eventPlanner'
+import { consumableReason, crewReason, crewRows, eventDays, periodDays, roleFigure, working } from '../utils/forecastBasis'
 
 /**
  * Event Planner (beta). An indicative predictor: expected attendance x what past events used per guest.
@@ -82,24 +85,71 @@ function phasesFromRecord(rec) {
       endDate: p.endDate || '',
       endTime: p.endTime || '',
     }
+    if (p.shifts > 1) phases[key].shifts = String(p.shifts)
     for (const k of Object.keys(crews[key])) if (p.crew?.[k] !== undefined && p.crew[k] !== null) crews[key][k] = String(p.crew[k])
   }
   return { phases, crews }
 }
 
-/** The screen's phases -> what the API stores (only phases that are switched on). */
-function phasesPayload(phases, crews) {
-  const out = {}
-  for (const { key } of PHASES) {
-    const p = phases[key]
-    if (!p?.on) continue
-    out[key] = { startDate: p.startDate, startTime: p.startTime, endDate: p.endDate, endTime: p.endTime, crew: crews[key] }
-  }
-  return Object.keys(out).length ? out : null
+/**
+ * One period's crew: people on the day shift (and night shift when there are two), the total it comes to, and why.
+ * `reasonOf(key, figure)` -> { text, supported }.
+ */
+function CrewGrid({ crew, night, shift, onCrew, onNight, notes, onNote, reasonOf, hints }) {
+  const two = shift.shiftsPerDay === 2
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {CREW_FIELDS.map((f) => {
+        const figure = roleFigure(crew[f.key], night[f.key], shift)
+        const reason = figure.total > 0 ? reasonOf(f.key, figure) : null
+        return (
+          <div key={f.key} className="rounded-lg border border-slate-200 bg-white p-2 text-sm" data-testid={`crew-${f.key}`}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-medium text-slate-700">{f.label}</span>
+              {figure.total > 0 && <span className="shrink-0 font-semibold text-slate-900">= {figure.total}</span>}
+            </div>
+            <div className={`mt-1 grid gap-2 ${two ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              <label className="block">
+                <span className="mb-0.5 block text-xs text-slate-500">{two ? 'Day shift' : 'On one shift'}</span>
+                <input type="number" inputMode="numeric" min="0" className="input" aria-label={`${f.label}, ${two ? 'day shift' : 'per shift'}`} value={crew[f.key]} onChange={(e) => onCrew(f.key, numInput(e.target.value))} />
+              </label>
+              {two && (
+                <label className="block">
+                  <span className="mb-0.5 block text-xs text-slate-500">Night shift</span>
+                  <input type="number" inputMode="numeric" min="0" className="input" aria-label={`${f.label}, night shift`} placeholder="same as day" value={night[f.key]} onChange={(e) => onNight(f.key, numInput(e.target.value))} />
+                </label>
+              )}
+            </div>
+            {working(figure) && figure.total > 0 && <span className="mt-1 block text-xs text-slate-600">{working(figure)}</span>}
+            {hints?.[f.key] && <span className="mt-0.5 block text-xs text-slate-400">{hints[f.key]}</span>}
+            {reason && (
+              <>
+                <input className="input mt-1 text-xs" aria-label={`Reason for ${f.label}`} maxLength={240} value={notes[f.key] || ''} onChange={(e) => onNote(f.key, e.target.value)} placeholder="Why this number? e.g. 2 per gate x 6 gates" />
+                {!reason.supported && <span className="mt-0.5 block text-xs font-medium text-amber-700">No reason yet: add one so you can defend it.</span>}
+              </>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function ShiftsPerDay({ value, onChange, days, label }) {
+  return (
+    <label className="flex flex-wrap items-center gap-2 text-sm text-slate-700">
+      <span>Shifts per day</span>
+      <select className="input w-auto" aria-label={`Shifts per day, ${label}`} value={value} onChange={(e) => onChange(Number(e.target.value))}>
+        <option value={1}>1</option>
+        <option value={2}>2 (day and night)</option>
+      </select>
+      <span className="text-xs text-slate-500">× {days} day{days === 1 ? '' : 's'}</span>
+    </label>
+  )
 }
 
 /** Editable consumable lines (quantity + description) used for the event day and for each phase. */
-function ConsumableLines({ lines, setLines, emptyText, stock = null }) {
+function ConsumableLines({ lines, setLines, emptyText, stock = null, reasonOf = null }) {
   const upd = (key, patch) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)))
   return (
     <div>
@@ -112,6 +162,12 @@ function ConsumableLines({ lines, setLines, emptyText, stock = null }) {
               <input aria-label="Description" className="input" value={l.desc} onChange={(e) => upd(l.key, { desc: e.target.value })} placeholder="e.g. bags of tissue paper" />
               <button aria-label="Remove line" className="btn-ghost shrink-0 px-2" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}><X className="h-4 w-4" /></button>
             </div>
+            {reasonOf && Number(l.qty) > 0 && (
+              <>
+                <input className="input mt-1 text-xs" aria-label="Reason" maxLength={240} value={l.note || ''} onChange={(e) => upd(l.key, { note: e.target.value })} placeholder="Why this quantity? (optional when past use supports it)" />
+                {!reasonOf(l).supported && <p className="mt-0.5 pl-1 text-xs font-medium text-amber-700">No reason yet: add one so you can defend it.</p>}
+              </>
+            )}
             {l.hint && <p className="mt-1 pl-1 text-xs text-slate-400">{l.hint}</p>}
             {stock?.get(l.itemId)?.status === 'short' && (
               <p className="mt-0.5 pl-1 text-xs font-medium text-red-600">
@@ -136,7 +192,7 @@ const linesToEmail = (lines) => lines.filter((l) => Number(l.qty) > 0).map((l) =
  * One work period around the event (pre-event set-up or post-event tear-down): on/off, its own start and end
  * (a tear-down can finish the next morning) and its own crew numbers.
  */
-function PhaseSection({ def, value, crew, hints, basis, onToggle, onTiming, onCrew, onSuggest, canSuggest, lines, setLines, itemBasis, stock }) {
+function PhaseSection({ def, value, crew, hints, basis, onToggle, onTiming, onCrew, onSuggest, canSuggest, lines, setLines, itemBasis, stock, grid, lineReason }) {
   const hrs = phaseHours(value)
   const problem = value.on ? phaseProblem(value) : ''
   const overnight = hrs !== null && hrs > 0 && value.endDate && value.endDate !== value.startDate
@@ -181,30 +237,21 @@ function PhaseSection({ def, value, crew, hints, basis, onToggle, onTiming, onCr
             )}
           </div>
           {problem && <p className="text-sm text-red-600" role="alert">{def.short}: {problem}</p>}
-          <div className="grid gap-3 sm:grid-cols-2">
-            {CREW_FIELDS.map((f) => (
-              <label key={f.key} className="block text-sm">
-                <span className="mb-1 block text-slate-700">{f.label}</span>
-                <input type="number" inputMode="numeric" min="0" className="input" value={crew[f.key]} onChange={(e) => onCrew(f.key, numInput(e.target.value))} />
-                {hints?.[f.key] && <span className="mt-0.5 block text-xs text-slate-400">{hints[f.key]}</span>}
-              </label>
-            ))}
+          <ShiftsPerDay value={grid.shift.shiftsPerDay} days={grid.shift.days} label={def.short} onChange={grid.onShiftsPerDay} />
+          <CrewGrid crew={crew} night={grid.night} shift={grid.shift} onCrew={onCrew} onNight={grid.onNight} notes={grid.notes} onNote={grid.onNote} reasonOf={grid.reasonOf} hints={hints} />
+          <div>
+            <h4 className="mb-1 text-sm font-semibold text-slate-700">
+              Consumables for {def.short.toLowerCase()}
+              {itemBasis?.events > 0 && <span className="ml-2 text-xs font-normal text-slate-500">learned from {itemBasis.events} past event{itemBasis.events === 1 ? '' : 's'}</span>}
+            </h4>
+            <ConsumableLines
+              lines={lines}
+              setLines={setLines}
+              stock={stock}
+              reasonOf={lineReason}
+              emptyText="Nothing to predict from yet (stock issued during this period at past events is only counted once that event's set-up / tear-down times were recorded). Add lines by hand if needed."
+            />
           </div>
-          <p className="text-sm font-medium text-slate-700">Technical personnel total: {technicalTotal(crew)}</p>
-          {setLines && (
-            <div>
-              <h4 className="mb-1 text-sm font-semibold text-slate-700">
-                Consumables for {def.short.toLowerCase()}
-                {itemBasis?.events > 0 && <span className="ml-2 text-xs font-normal text-slate-500">learned from {itemBasis.events} past event{itemBasis.events === 1 ? '' : 's'}</span>}
-              </h4>
-              <ConsumableLines
-                lines={lines}
-                setLines={setLines}
-                stock={stock}
-                emptyText="Nothing to predict from yet (stock issued during this period at past events is only counted once that event's set-up / tear-down times were recorded). Add lines by hand if needed."
-              />
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -216,18 +263,30 @@ export default function EventPlanner() {
   const [tab, setTab] = useState('plan')
   const [actuals, setActuals] = useState({}) // eventId -> { attendance, crew }
   const [actualsError, setActualsError] = useState('')
+  const [actualsLoaded, setActualsLoaded] = useState(false) // nothing is editable before the saved records are known
+  const recordDirty = useRef(false)
+  const onRecordDirty = useCallback((d) => { recordDirty.current = d }, [])
+  const confirm = useConfirm()
 
   const loadActuals = useCallback(async () => {
     try {
       const rows = await api.getPlannerActuals()
       setActuals(Object.fromEntries((Array.isArray(rows) ? rows : []).map((r) => [r.eventId, r])))
       setActualsError('')
+      setActualsLoaded(true)
     } catch (e) {
       console.error(e)
       setActualsError(e?.message || 'Could not load recorded event numbers')
     }
   }, [])
   useEffect(() => { loadActuals() }, [loadActuals])
+
+  // switching section closes the record editor, so unsaved numbers are asked about first
+  const chooseTab = async (id) => {
+    if (id === tab) return
+    if (recordDirty.current && !(await confirm({ title: 'Discard your changes?', message: 'The numbers you changed have not been saved.', confirmLabel: 'Discard changes', cancelLabel: 'Keep editing', tone: 'danger' }))) return
+    setTab(id)
+  }
 
   const tabs = [
     { id: 'plan', label: 'Plan an event', icon: Calculator },
@@ -251,7 +310,7 @@ export default function EventPlanner() {
             key={id}
             role="tab"
             aria-selected={tab === id}
-            onClick={() => setTab(id)}
+            onClick={() => chooseTab(id)}
             className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm ${
               tab === id ? 'bg-primary-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50'
             }`}
@@ -270,7 +329,7 @@ export default function EventPlanner() {
       {tab === 'plan' ? (
         <PlanTab events={events} actuals={actuals} onGoRecord={() => setTab('record')} />
       ) : (
-        <RecordTab events={events} actuals={actuals} onSaved={loadActuals} />
+        <RecordNumbers events={events} actuals={actuals} loaded={actualsLoaded} loadError={actualsError} onReload={loadActuals} onDirtyChange={onRecordDirty} />
       )}
     </div>
   )
@@ -284,7 +343,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
   const { items, units } = useInventory()
   const { user } = useAuth()
   const [form, setForm] = useState({
-    eventId: '', name: '', venue: '', date: '', startTime: '', endTime: '', attendance: '', source: '', buffer: '10', adjust: false,
+    eventId: '', name: '', venue: '', date: '', endDate: '', startTime: '', endTime: '', attendance: '', source: '', buffer: '10', adjust: false,
     areas: [], venueAuto: false, // locations ticked from the site's cleaning plan; venueAuto: the venue text was filled from them
     requested: [], // areas an activation sheet asked for that the plan has no location for (sized from similar areas)
   })
@@ -296,6 +355,11 @@ function PlanTab({ events, actuals, onGoRecord }) {
   const [phaseCrews, setPhaseCrews] = useState(emptyPhaseCrews)
   const [lines, setLines] = useState([])
   const [phaseLines, setPhaseLines] = useState({ setup: [], teardown: [] })
+  // night-shift numbers, shifts per day and typed reasons, per period
+  const [night, setNight] = useState(() => ({ event: emptyCrew(), ...emptyPhaseCrews() }))
+  const [perDay, setPerDay] = useState({ event: 1, setup: 1, teardown: 1 })
+  const [notes, setNotes] = useState({ event: {}, setup: {}, teardown: {} })
+  const [basisInEmail, setBasisInEmail] = useState(true)
   const [usedHours, setUsedHours] = useState(null) // the shift-length settings the current forecast was built with
   const [copied, setCopied] = useState('')
   const reqId = useRef(0)
@@ -329,7 +393,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
     setForm((cur) => ({
       ...cur,
       eventId: events.some((e) => e.id === f.eventId) ? f.eventId : '',
-      name: text(f.name), venue: text(f.venue), venueAuto: false, date: text(f.date), startTime: text(f.startTime), endTime: text(f.endTime),
+      name: text(f.name), venue: text(f.venue), venueAuto: false, date: text(f.date), endDate: text(f.endDate), startTime: text(f.startTime), endTime: text(f.endTime),
       attendance: /^\d+$/.test(text(f.attendance)) ? f.attendance : '', source: text(f.source),
       areas: Array.isArray(f.areas) ? f.areas.filter((x) => typeof x === 'string').slice(0, 150) : [],
       requested: Array.isArray(f.requested) ? f.requested.filter((x) => typeof x === 'string' && /^[\p{L}\p{N} '&().,/-]{1,60}$/u.test(x)).slice(0, 8) : [],
@@ -338,6 +402,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
       const next = { ...cur }
       for (const { key } of PHASES) {
         const p = h.phases?.[key]
+        if (p) setPerDay((c) => ({ ...c, [key]: p.shiftsPerDay === 2 ? 2 : 1 }))
         if (p) next[key] = { ...emptyPhase(), on: true, startDate: text(p.startDate), startTime: text(p.startTime), endDate: text(p.endDate), endTime: text(p.endTime) }
       }
       return next
@@ -384,8 +449,15 @@ function PlanTab({ events, actuals, onGoRecord }) {
   useEffect(() => {
     if (!cleanersFrom || !forecast) return
     if (!calc) { if (!calcLoading) setCleanersFrom(null); return }
-    const n = String(cleanersFor(calc, cleanersFrom))
+    // "all shifts": each shift's own number (they differ when a team works days only)
+    const byShift = cleanersFrom === 'all' && calc.shifts.length > 1 ? calc.adjusted?.perShift?.map((x) => String(x.cleaners)) : null
+    const n = byShift ? byShift[0] : String(cleanersFor(calc, 'shift'))
     setCrew((c) => (c.cleaners === n ? c : { ...c, cleaners: n }))
+    // "all shifts" from the plan means the same team again at night, not one double-sized shift
+    if (cleanersFrom === 'all' && calc.shifts.length > 1) {
+      setPerDay((p) => ({ ...p, event: 2 }))
+      setNight((c) => ({ ...c, event: { ...c.event, cleaners: byShift && byShift[1] !== n ? byShift[1] : '' } }))
+    }
   }, [cleanersFrom, calc, calcLoading, forecast])
 
   const setAreas = (ids) => {
@@ -407,12 +479,12 @@ function PlanTab({ events, actuals, onGoRecord }) {
     const name = form.name.trim()
     if (!name) { toast.error('Give the event a name first.'); return }
     const typed = Number(crew.cleaners)
-    const cleaners = forecast && crew.cleaners !== '' && Number.isInteger(typed) && typed >= 0 ? typed : cleanersFor(calc, cleanersFrom || 'shift')
+    const cleaners = forecast && crew.cleaners !== '' && Number.isInteger(typed) && typed >= 0 ? typed : cleanersFor(calc, 'shift')
     setSaveState('saving')
     try {
       await api.saveCleaningLog({
         eventId: form.eventId || null, name, date: form.date || '', venue: form.venue.trim().slice(0, 200), areas: form.areas, cleaners,
-        attendance: toCount(form.attendance) || null, basis: cleanersFrom || 'manual', uplift: adj.uplift || 0,
+        attendance: toCount(form.attendance) || null, basis: cleanersFrom ? 'shift' : 'manual', uplift: adj.uplift || 0,
       })
       setSaveState('saved')
       toast.success('Plan saved. It will be compared with what the event really needed.')
@@ -469,7 +541,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
     const round = (h) => (h !== null && h > 0 ? Math.round(h * 100) / 100 : null)
     const forPhase = (key) => {
       const p = ph[key]
-      if (p?.on && !phaseProblem(p)) return round(phaseHours(p))
+      if (p?.on && !phaseProblem(p)) return periodDays(p) > 1 ? null : round(phaseHours(p))
       const sug = f.date ? suggestPhase(key, { date: f.date, startTime: f.startTime, endTime: f.endTime }) : null
       return sug ? round(phaseHours(sug)) : null // not switched on yet: the usual pattern, as switching it on would pre-fill
     }
@@ -495,6 +567,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
       requested: [],
 
       date: ev.startDate ? String(ev.startDate).slice(0, 10) : '',
+      endDate: rec?.phases?.event?.days > 1 && ev.startDate ? addDays(String(ev.startDate).slice(0, 10), rec.phases.event.days - 1) : '',
       attendance: actuals[id]?.attendance != null ? String(actuals[id].attendance) : form.attendance,
       // event-day times recorded for this event (Record event numbers) fill From / To
       ...(rec?.phases?.event ? { startTime: rec.phases.event.startTime || '', endTime: rec.phases.event.endTime || '' } : {}),
@@ -528,22 +601,23 @@ function PlanTab({ events, actuals, onGoRecord }) {
         const it = items.find((i) => i.id === itemId)
         return it ? baseAbbr(it, units) : 'pcs'
       }
-      const toLines = (rows) =>
+      const toLines = (rows, days = 1) =>
         (rows || [])
           .map((r) => ({
             key: nextKey(),
             itemId: r.itemId,
-            qty: String(roundUpQty(r.predicted, toCount(buffer))),
+            // event-day use is learned per day; set-up and tear-down use is learned as a whole period
+            qty: String(roundUpQty(r.predicted * days, toCount(buffer))),
             desc: `${unitFor(r.itemId, r.baseUnitId)} of ${r.name}`,
             hint: consumableHint(r),
           }))
           .filter((l) => l.qty !== '0')
-      setLines(toLines(data.consumables?.rows))
+      setLines(toLines(data.consumables?.rows, eventDays(form.date, form.endDate)))
       setPhaseLines({ setup: toLines(data.consumables?.phases?.setup?.rows), teardown: toLines(data.consumables?.phases?.teardown?.rows) })
       const next = emptyCrew()
       for (const r of data.crew?.rows || []) if (r.predicted !== null && r.predicted !== undefined) next[r.role] = String(r.predicted)
       // while Cleaners follows the cleaning plan, a recalculation keeps the plan's number instead of the past events'
-      if (live.current.cleanersFrom && live.current.calc) next.cleaners = String(cleanersFor(live.current.calc, live.current.cleanersFrom))
+      if (live.current.cleanersFrom && live.current.calc) next.cleaners = String(cleanersFor(live.current.calc, 'shift'))
       setCrew(next)
       // set-up / tear-down crews learned from past events (kept even while a phase is switched off)
       const nextPhase = emptyPhaseCrews()
@@ -551,6 +625,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
         for (const r of data.crew?.phases?.[key]?.rows || []) if (r.predicted !== null && r.predicted !== undefined) nextPhase[key][r.role] = String(r.predicted)
       }
       setPhaseCrews(nextPhase)
+      setNight({ event: emptyCrew(), ...emptyPhaseCrews() }) // empty = same as the day shift
     } catch (e) {
       if (mine === reqId.current) setError(e?.message || 'Could not build the prediction')
     } finally {
@@ -593,23 +668,59 @@ function PlanTab({ events, actuals, onGoRecord }) {
     return changed ? 'The planned hours changed after this prediction was built.' : ''
   }, [forecast, usedHours, form, phases]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const email = useMemo(
-    () =>
-      buildEmail({
-        eventName: form.name,
-        venue: form.venue,
-        date: form.date,
-        startTime: form.startTime,
-        endTime: form.endTime,
-        source: form.source,
-        crew,
-        phases: Object.fromEntries(PHASES.map(({ key }) => [key, { ...phases[key], crew: phaseCrews[key], consumables: linesToEmail(phaseLines[key]) }])),
-        consumables: linesToEmail(lines),
-        senderName: user?.name,
-        cleanersDetail: cleanersFrom && detailInEmail ? breakdownLines(calc, cleanersFrom) : [],
-      }),
-    [form, crew, phases, phaseCrews, lines, phaseLines, user?.name, calc, cleanersFrom, detailInEmail]
-  )
+  const days = eventDays(form.date, form.endDate)
+  const shiftOf = (key) => ({ days: key === 'event' ? days : periodDays(phases[key]), shiftsPerDay: perDay[key] })
+  const history = forecast?.history
+  const guests = toCount(form.attendance)
+
+  const crewRowOf = (period, role) => (period === 'event' ? forecast?.crew?.rows : forecast?.crew?.phases?.[period]?.rows)?.find((r) => r.role === role)
+  const reasonFor = (period) => (role, figure) =>
+    crewReason({
+      figure, note: notes[period][role], historyRow: crewRowOf(period, role), history,
+      planCleaners: role === 'cleaners' && !!cleanersFrom, calc, forEventDay: period === 'event',
+    })
+  const lineReasonFor = (period) => (line) => {
+    const rows = period === 'event' ? forecast?.consumables?.rows : forecast?.consumables?.phases?.[period]?.rows
+    return consumableReason({
+      row: rows?.find((r) => r.itemId === line.itemId), note: line.note, qty: line.qty,
+      days: period === 'event' ? days : 1, guests, margin: toCount(form.buffer), history,
+    })
+  }
+
+  // every figure that will be in the request, with its working and reason
+  const activePeriods = [
+    ...(phases.setup.on && !phaseProblem(phases.setup) ? [{ key: 'setup', label: 'Set-up', crew: phaseCrews.setup, lines: phaseLines.setup }] : []),
+    { key: 'event', label: days > 1 ? 'Event days' : 'Event day', crew, lines },
+    ...(phases.teardown.on && !phaseProblem(phases.teardown) ? [{ key: 'teardown', label: 'Tear-down', crew: phaseCrews.teardown, lines: phaseLines.teardown }] : []),
+  ]
+  const basisRows = activePeriods.flatMap((p) => [
+    ...crewRows(p.crew, night[p.key], shiftOf(p.key)).map((r) => {
+      const why = reasonFor(p.key)(r.key, r.figure)
+      return { period: p.label, item: r.label, total: r.total, working: r.working, reason: why.text, supported: why.supported }
+    }),
+    ...p.lines.filter((l) => Number(l.qty) > 0).map((l) => {
+      const why = lineReasonFor(p.key)(l)
+      return { period: p.label, item: l.desc || 'Consumable', total: l.qty, working: '', reason: why.text, supported: why.supported }
+    }),
+  ])
+  const unsupported = basisRows.filter((r) => !r.supported).length
+
+  const email = buildEmail({
+    eventName: form.name,
+    venue: form.venue,
+    date: form.date,
+    endDate: form.endDate,
+    startTime: form.startTime,
+    endTime: form.endTime,
+    source: form.source,
+    crew,
+    shift: { ...shiftOf('event'), night: night.event },
+    phases: Object.fromEntries(PHASES.map(({ key }) => [key, { ...phases[key], crew: phaseCrews[key], consumables: linesToEmail(phaseLines[key]), shift: { ...shiftOf(key), night: night[key] } }])),
+    consumables: linesToEmail(lines),
+    senderName: user?.name,
+    cleanersDetail: cleanersFrom && detailInEmail ? breakdownLines(calc, 'shift') : [],
+    basis: basisInEmail ? basisRows.filter((r) => r.reason || r.working) : [],
+  })
 
   const flash = (what) => {
     setCopied(what)
@@ -726,10 +837,16 @@ function PlanTab({ events, actuals, onGoRecord }) {
               <button type="button" className="font-medium text-primary-600 underline" onClick={openEditor}>Set up event locations</button>
             </p>
           )}
-          <label className="block text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Date</span>
-            <DateInput value={form.date} onChange={(e) => set({ date: e.target.value })} />
-          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium text-slate-700">First day</span>
+              <DateInput value={form.date} onChange={(e) => set({ date: e.target.value })} />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium text-slate-700">Last day <span className="font-normal text-slate-400">(if more than one)</span></span>
+              <DateInput value={form.endDate} min={form.date || undefined} onChange={(e) => set({ endDate: e.target.value })} />
+            </label>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <label className="block text-sm">
               <span className="mb-1 block font-medium text-slate-700">From</span>
@@ -741,7 +858,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
             </label>
           </div>
           <label className="block text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Expected attendance</span>
+            <span className="mb-1 block font-medium text-slate-700">Expected guests per day</span>
             <input type="number" inputMode="numeric" min="1" className="input" value={form.attendance} onChange={(e) => set({ attendance: numInput(e.target.value) })} placeholder="e.g. 3000" />
           </label>
           <label className="block text-sm">
@@ -853,27 +970,23 @@ function PlanTab({ events, actuals, onGoRecord }) {
 
           <div>
             <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-700"><Users className="h-4 w-4" /> Manpower on the event day</h3>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {CREW_FIELDS.map((f) => (
-                <label key={f.key} className="block text-sm">
-                  <span className="mb-1 block text-slate-700">{f.label}</span>
-                  <input
-                    type="number" inputMode="numeric" min="0" className="input" value={crew[f.key]}
-                    onChange={(e) => { if (f.key === 'cleaners') setCleanersFrom(null); setCrew((c) => ({ ...c, [f.key]: numInput(e.target.value) })) }}
-                  />
-                  {f.key === 'cleaners' && cleanersFrom && calc && (
-                    <span className="mt-0.5 block text-xs font-medium text-primary-700">From the cleaning plan: {cleanersFrom === 'all' ? `all ${calc.shifts.length} shifts` : calc.shifts.length > 1 ? 'per shift' : 'on duty'}</span>
-                  )}
-                  {crewHints[f.key] && <span className="mt-0.5 block text-xs text-slate-400">{f.key === 'cleaners' && cleanersFrom ? `past events: ${crewHints[f.key]}` : crewHints[f.key]}</span>}
-                </label>
-              ))}
+            <div className="mb-2">
+              <ShiftsPerDay value={perDay.event} days={days} label="event day" onChange={(v) => setPerDay((p) => ({ ...p, event: v }))} />
             </div>
-            <p className="mt-2 text-sm font-medium text-slate-700">Technical personnel total (HVAC + Plumbing + Electrical + Generator): {technicalTotal(crew)}</p>
+            <CrewGrid
+              crew={crew} night={night.event} shift={shiftOf('event')}
+              onCrew={(k, v) => { if (k === 'cleaners') setCleanersFrom(null); setCrew((c) => ({ ...c, [k]: v })) }}
+              onNight={(k, v) => { if (k === 'cleaners') setCleanersFrom(null); setNight((c) => ({ ...c, event: { ...c.event, [k]: v } })) }}
+              notes={notes.event} onNote={(k, v) => setNotes((c) => ({ ...c, event: { ...c.event, [k]: v } }))}
+              reasonOf={reasonFor('event')}
+              hints={cleanersFrom && crewHints.cleaners ? { ...crewHints, cleaners: `past events: ${crewHints.cleaners}` } : crewHints}
+            />
+            {cleanersFrom && calc && <p className="mt-2 text-xs font-medium text-primary-700">Cleaners per shift follow the cleaning plan.</p>}
           </div>
 
           <div>
             <h3 className="mb-2 text-sm font-semibold text-slate-700">Consumables on the event day</h3>
-            <ConsumableLines lines={lines} setLines={setLines} stock={check.byItem} emptyText="No consumable history to predict from. Add lines by hand if needed." />
+            <ConsumableLines lines={lines} setLines={setLines} stock={check.byItem} reasonOf={lineReasonFor('event')} emptyText="No consumable history to predict from. Add lines by hand if needed." />
           </div>
 
           <div>
@@ -889,6 +1002,16 @@ function PlanTab({ events, actuals, onGoRecord }) {
                   def={def}
                   value={phases[def.key]}
                   crew={phaseCrews[def.key]}
+                  lineReason={lineReasonFor(def.key)}
+                  grid={{
+                    shift: shiftOf(def.key),
+                    night: night[def.key],
+                    onShiftsPerDay: (v) => setPerDay((p) => ({ ...p, [def.key]: v })),
+                    onNight: (k, v) => setNight((c) => ({ ...c, [def.key]: { ...c[def.key], [k]: v } })),
+                    notes: notes[def.key],
+                    onNote: (k, v) => setNotes((c) => ({ ...c, [def.key]: { ...c[def.key], [k]: v } })),
+                    reasonOf: reasonFor(def.key),
+                  }}
                   hints={phaseHints[def.key]}
                   basis={forecast?.crew?.phases?.[def.key]?.basis}
                   itemBasis={forecast?.consumables?.phases?.[def.key]?.basis}
@@ -955,6 +1078,15 @@ function PlanTab({ events, actuals, onGoRecord }) {
       {forecast && (
         <section className="card space-y-3 p-5">
           <h2 className="font-semibold text-slate-900">3. Email</h2>
+          {unsupported > 0 && (
+            <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800" role="status" data-testid="planner-unsupported">
+              {unsupported} figure{unsupported === 1 ? ' has' : 's have'} no reason behind {unsupported === 1 ? 'it' : 'them'} yet. Add a reason above before you send.
+            </p>
+          )}
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" className="h-4 w-4" checked={basisInEmail} onChange={(e) => setBasisInEmail(e.target.checked)} />
+            Include the basis of figures (working and reason for each line)
+          </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">Subject</span>
             <input className="input" readOnly value={email.subject} onFocus={(e) => e.target.select()} />
@@ -981,195 +1113,6 @@ function PlanTab({ events, actuals, onGoRecord }) {
           <button className="text-primary-600 hover:underline" onClick={onGoRecord}>Record event numbers</button> to add attendance and crew counts. Each recorded event makes the prediction better.
         </p>
       )}
-    </div>
-  )
-}
-
-/* ------------------------------------------------------------------------------------------------ */
-/* Record                                                                                            */
-/* ------------------------------------------------------------------------------------------------ */
-
-function RecordTab({ events, actuals, onSaved }) {
-  const { refreshEvents } = useInventory()
-  const [eventId, setEventId] = useState('')
-  const [attendance, setAttendance] = useState('')
-  const [crew, setCrew] = useState(emptyCrew)
-  const [phases, setPhases] = useState(emptyPhases)
-  const [phaseCrews, setPhaseCrews] = useState(emptyPhaseCrews)
-  const [eventTimes, setEventTimes] = useState({ startTime: '', endTime: '' })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-
-  // load what is already recorded whenever another event is chosen
-  useEffect(() => {
-    const a = actuals[eventId]
-    setAttendance(a?.attendance != null ? String(a.attendance) : '')
-    const next = emptyCrew()
-    for (const k of Object.keys(next)) if (a?.crew?.[k] !== undefined && a.crew[k] !== null) next[k] = String(a.crew[k])
-    setCrew(next)
-    const loaded = phasesFromRecord(a)
-    setPhases(loaded.phases)
-    setPhaseCrews(loaded.crews)
-    setEventTimes({ startTime: a?.phases?.event?.startTime || '', endTime: a?.phases?.event?.endTime || '' })
-    setError('')
-  }, [eventId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const event = events.find((e) => e.id === eventId)
-  const eventDate = event?.startDate ? String(event.startDate).slice(0, 10) : ''
-  const togglePhase = (key, on) =>
-    setPhases((p) => {
-      const cur = p[key]
-      const empty = !cur.startDate && !cur.endDate && !cur.startTime && !cur.endTime
-      return { ...p, [key]: { ...cur, ...(on && empty ? suggestPhase(key, { date: eventDate }) : {}), on } }
-    })
-  const recorded = events.filter((e) => actuals[e.id])
-
-  const save = async (clear = false) => {
-    if (!eventId) return
-    if (!clear) {
-      const bad = PHASES.find(({ key }) => phases[key].on && phaseProblem(phases[key]))
-      if (bad) {
-        setError(`${bad.short}: ${phaseProblem(phases[bad.key])}`)
-        return
-      }
-    }
-    if (!clear) {
-      const { startTime, endTime } = eventTimes
-      if (!!startTime !== !!endTime) { setError('Event day: enter both the start and end time, or leave them both empty.'); return }
-      if (startTime && startTime === endTime) { setError('Event day: the start and end time are the same.'); return }
-    }
-    setSaving(true)
-    setError('')
-    try {
-      await api.savePlannerActuals(
-        eventId,
-        clear
-          ? { attendance: null, crew: null, phases: null, eventTimes: null }
-          : { attendance, crew, phases: phasesPayload(phases, phaseCrews), eventTimes: eventTimes.startTime && eventTimes.endTime ? eventTimes : null }
-      )
-      await onSaved()
-      refreshEvents() // not awaited: lets the issue forms pick up the recorded times
-      toast.success(clear ? 'Numbers cleared for this event' : 'Event numbers saved')
-      if (clear) setEventId('')
-    } catch (e) {
-      setError(e?.message || 'Could not save')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="space-y-5">
-      <section className="card space-y-4 p-5">
-        <div>
-          <h2 className="font-semibold text-slate-900">What did the event actually need?</h2>
-          <p className="text-sm text-slate-500">
-            Fill this in after an event. Only events that are <strong>active or completed</strong> and have stock issued to them are used for predictions.
-            Leave a box empty if you do not know it.
-          </p>
-        </div>
-        <label className="block text-sm">
-          <span className="mb-1 block font-medium text-slate-700">Event</span>
-          <select className="input" value={eventId} onChange={(e) => setEventId(e.target.value)}>
-            <option value="">— choose an event —</option>
-            {events.map((e) => (
-              <option key={e.id} value={e.id}>{e.name} · {formatDate(e.startDate)} · {e.status}{actuals[e.id] ? ' ✓' : ''}</option>
-            ))}
-          </select>
-        </label>
-
-        {eventId && (
-          <>
-            {event?.status === 'upcoming' && (
-              <p className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-600">
-                This event is still “upcoming”, so it will not be used for predictions until its status is changed to active or completed.
-              </p>
-            )}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block text-sm sm:col-span-2">
-                <span className="mb-1 block font-medium text-slate-700">Attendance (head-count)</span>
-                <input type="number" inputMode="numeric" min="0" className="input" value={attendance} onChange={(e) => setAttendance(numInput(e.target.value))} />
-              </label>
-              {CREW_FIELDS.map((f) => (
-                <label key={f.key} className="block text-sm">
-                  <span className="mb-1 block text-slate-700">{f.label}</span>
-                  <input type="number" inputMode="numeric" min="0" className="input" value={crew[f.key]} onChange={(e) => setCrew((c) => ({ ...c, [f.key]: numInput(e.target.value) }))} />
-                </label>
-              ))}
-            </div>
-            <p className="text-sm font-medium text-slate-700">Technical personnel total (HVAC + Plumbing + Electrical + Generator): {technicalTotal(crew)}</p>
-            <div className="grid grid-cols-2 gap-3 sm:max-w-md">
-              <label className="block text-sm">
-                <span className="mb-1 block text-slate-700">Event day: crew worked from</span>
-                <input type="time" className="input" value={eventTimes.startTime} onChange={(e) => setEventTimes((t) => ({ ...t, startTime: e.target.value }))} />
-              </label>
-              <label className="block text-sm">
-                <span className="mb-1 block text-slate-700">to</span>
-                <input type="time" className="input" value={eventTimes.endTime} onChange={(e) => setEventTimes((t) => ({ ...t, endTime: e.target.value }))} />
-              </label>
-              <p className="col-span-2 -mt-1 text-xs text-slate-500">
-                {clockHours(eventTimes.startTime, eventTimes.endTime) !== null ? `${hoursLabel(clockHours(eventTimes.startTime, eventTimes.endTime))}. ` : ''}
-                Optional. Lets the planner scale the event-day crew to a longer or shorter event (an end before the start means it ends the next day).
-              </p>
-            </div>
-            <p className="text-xs text-slate-500">The numbers above are for the event day itself. Add the set-up day and tear-down below if they had their own crew. Their start and end times also let the planner count stock issued during each period as that period's consumables.</p>
-            <div className="space-y-3">
-              {PHASES.map((def) => (
-                <PhaseSection
-                  key={def.key}
-                  def={def}
-                  value={phases[def.key]}
-                  crew={phaseCrews[def.key]}
-                  canSuggest={!!eventDate}
-                  onToggle={(on) => togglePhase(def.key, on)}
-                  onTiming={(patch) => setPhases((p) => ({ ...p, [def.key]: { ...p[def.key], ...patch } }))}
-                  onCrew={(k, v) => setPhaseCrews((c) => ({ ...c, [def.key]: { ...c[def.key], [k]: v } }))}
-                  onSuggest={() => setPhases((p) => ({ ...p, [def.key]: { ...p[def.key], ...suggestPhase(def.key, { date: eventDate }) } }))}
-                />
-              ))}
-            </div>
-            {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
-            <div className="flex flex-wrap gap-2">
-              <button className="btn-primary" disabled={saving} onClick={() => save(false)}><Save className="h-4 w-4" /> {saving ? 'Saving…' : 'Save numbers'}</button>
-              {actuals[eventId] && (
-                <button className="btn-ghost text-red-600 hover:bg-red-50" disabled={saving} onClick={() => save(true)}><Trash2 className="h-4 w-4" /> Clear</button>
-              )}
-            </div>
-          </>
-        )}
-      </section>
-
-      <section className="card p-5">
-        <h2 className="mb-2 font-semibold text-slate-900">Recorded so far ({recorded.length})</h2>
-        {recorded.length === 0 ? (
-          <p className="text-sm text-slate-500">Nothing recorded yet.</p>
-        ) : (
-          <ul className="divide-y divide-slate-100">
-            {recorded.map((e) => {
-              const a = actuals[e.id]
-              const people = Object.values(a.crew || {}).reduce((s, v) => s + (Number(v) || 0), 0)
-              return (
-                <li key={e.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-slate-800">{e.name}</p>
-                    <p className="text-xs text-slate-500">
-                      {formatDate(e.startDate)}{e.location ? ` · ${e.location}` : ''} · {e.status}
-                    </p>
-                  </div>
-                  <div className="shrink-0 text-right text-xs text-slate-500">
-                    <p>{a.attendance != null ? `${a.attendance.toLocaleString()} guests` : 'no head-count'}</p>
-                    <p>{people ? `${people} staff recorded` : 'no crew recorded'}</p>
-                    {PHASES.some(({ key }) => a.phases?.[key]) && (
-                      <p>{PHASES.filter(({ key }) => a.phases?.[key]).map((d) => d.short).join(' + ')} recorded</p>
-                    )}
-                  </div>
-                  <button className="btn-ghost shrink-0 text-xs text-primary-600" onClick={() => setEventId(e.id)}>Edit</button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </section>
     </div>
   )
 }

@@ -2,9 +2,12 @@
  * Event activation sheets: form shape, the "does this sheet make sense?" checks, the hand-off to the Event Planner and
  * the run sheet (what happens when, per day). Pure functions: no network, no state, nothing here writes anything.
  *
- * The checks exist because the paper sheet is easy to fill in wrongly and nobody notices until the night: "6pm - 12pm"
- * (noon or midnight?), a tear-down that starts before the event, tables with no chairs, parking without attendants.
- * They never block saving: a half-filled sheet is normal; the screen just shows what still needs a decision.
+ * The sheet asks only for what the Event Planner's forecast uses: dates, times, guests, spaces, entrances, car park,
+ * set-up and tear-down. Sheets saved by earlier versions may hold more (power, security, tables ...); those values are
+ * carried along untouched when a sheet is saved, but are no longer asked for, checked or printed.
+ *
+ * The checks catch what is easy to get wrong: "6pm - 12pm" (noon or midnight?), a set-up after the event starts, a
+ * tear-down dated before the event has ended. They never block saving.
  */
 import { addDays, longDate } from './eventPlanner.js'
 
@@ -36,14 +39,14 @@ export const emptySheet = () => ({
   guestsMin: '', guestsMax: '', cars: '', carPark: { needed: false, multilevel: false, generator: false },
   spaces: [], otherSpaces: '', entrances: [],
   contactName: '', contactPhone: '',
-  setupDate: '', setupStart: '', setupEnd: '', overnightSetup: false,
+  setupDate: '', setupEndDate: '', setupStart: '', setupEnd: '', overnightSetup: false,
   powerOn: '', powerOff: '', staffCall: '',
   power: [],
   security: { call: '', briefingDate: '', briefingTime: '', teams: [], other: '', layoutRequired: false, layoutSent: false },
   technical: { provider: '', vendor: '' },
   tables: { round: '', rect: '', seatsPerRound: '10' },
   chairs: { source: '', qty: '' },
-  tearDown: { date: '', time: '', immediate: false },
+  tearDown: { date: '', time: '', endTime: '', immediate: false },
   notes: '', authorisedBy: '', authorisedDate: '', authorisedTime: '',
 })
 
@@ -120,18 +123,17 @@ const num = (v) => {
 }
 const fmtNum = (n) => Number(n).toLocaleString('en')
 const guestsText = (s) => {
-  const lo = num(s.guestsMin)
-  const hi = num(s.guestsMax)
-  if (lo !== null && hi !== null && lo !== hi) return `${fmtNum(lo)} - ${fmtNum(hi)}`
-  const one = hi ?? lo
+  const one = planningGuests(s)
   return one === null ? '' : fmtNum(one)
 }
 
-/** The day the main event (the dinner, the show) happens: the chosen main day, else the start date. */
+/** The first day of the event (sheets saved earlier may name a separate main day). */
 export const mainDay = (s) => s.mainDate || s.startDate || ''
-/** The planned head count: the top of the range, because that is what the building has to cope with. */
+/** The head count per day to plan for: the highest figure given. */
 export const planningGuests = (s) => num(s.guestsMax) ?? num(s.guestsMin)
 const lastDay = (s) => s.endDate || s.startDate || ''
+/** The last day of set-up (the first one when only one is given). */
+export const lastSetupDay = (s) => (s.setupEndDate && s.setupEndDate >= s.setupDate ? s.setupEndDate : s.setupDate) || ''
 const eventWindow = (s) => {
   const day = mainDay(s)
   const start = stamp(day, s.startTime)
@@ -164,186 +166,48 @@ export function checkSheet(s, ctx = {}) {
   const out = []
   const add = (id, level, text, fix) => out.push({ id, level, text, ...(fix ? { fix } : {}) })
   const day = mainDay(s)
-  const { start: evStart, end: evEnd } = eventWindow(s)
-  const guests = planningGuests(s)
-  const cars = num(s.cars)
+  const { end: evEnd } = eventWindow(s)
   const hhmm = (t) => tm(t) || t
 
-  // --- the basics
+  // --- what the forecast cannot do without
   if (!s.startDate) add('no-date', 'error', 'The event date is missing.')
   if (!s.startTime || !s.endTime) add('no-times', 'error', 'The event start and end times are missing.')
-  if (guests === null) add('no-guests', 'error', 'The expected number of guests is missing.')
-  if (!s.spaces.length && !str(s.otherSpaces).trim()) add('no-spaces', 'error', 'No event space is ticked, so nobody knows which areas to prepare.')
-  if (!s.entrances.length) add('no-entrances', 'error', 'No entrance is ticked, so security and cleaning cannot be posted.')
+  if (planningGuests(s) === null) add('no-guests', 'error', 'The expected number of guests per day is missing.')
+  if (!s.spaces.length && !str(s.otherSpaces).trim()) add('no-spaces', 'error', 'No event space is ticked, so the cleaning team cannot be worked out.')
+  if (!s.entrances.length) add('no-entrances', 'warn', 'No entrance is ticked, so no entrance duty posts are counted.')
 
-  // --- "12" on a paper sheet: noon or midnight? An end that lands before its own start is almost always a midnight.
-  const noonTrap = (start, end) => end === '12:00' && HM.test(start || '') && start >= '12:00'
-  if (noonTrap(s.startTime, s.endTime)) {
+  // --- "12" on a paper sheet: noon or midnight?
+  if (s.endTime === '12:00' && HM.test(s.startTime || '') && s.startTime >= '12:00') {
     add('event-noon', 'error', `The event is written as ${hhmm(s.startTime)} to 12:00, which is noon and BEFORE it starts. "12" on a sheet usually means midnight (00:00).`,
       withFix('Change the end to midnight (00:00)', (x) => ({ ...x, endTime: '00:00' })))
   }
-  if (noonTrap(s.powerOn, s.powerOff)) {
-    add('power-noon', 'error', `Power is on at ${hhmm(s.powerOn)} and off at 12:00 (noon), before it comes on. Did you mean midnight (00:00)?`,
-      withFix('Change power off to midnight (00:00)', (x) => ({ ...x, powerOff: '00:00' })))
-  }
-  s.power.forEach((p, i) => {
-    if (noonTrap(p.on, p.off)) {
-      add(`window-noon-${i}`, 'error', `Power window ${i + 1} (${p.spaces.map(spaceLabel).join(', ') || 'no space'}) switches off at 12:00 noon, before it switches on at ${hhmm(p.on)}. Midnight?`,
-        withFix('Change that window to end at midnight (00:00)', (x) => ({ ...x, power: x.power.map((q, j) => (j === i ? { ...q, off: '00:00' } : q)) })))
-    }
-    if (p.on && p.off && p.on === p.off) add(`window-same-${i}`, 'error', `Power window ${i + 1} switches on and off at the same time (${hhmm(p.on)}).`)
-    if (!p.date) add(`window-nodate-${i}`, 'warn', `Power window ${i + 1} has no date.`)
-    if (!p.spaces.length) add(`window-nospace-${i}`, 'warn', `Power window ${i + 1} lists no space.`)
-    if (p.date && s.startDate && lastDay(s) && (p.date < addDays(s.startDate, -3) || p.date > addDays(lastDay(s), 3))) {
-      add(`window-range-${i}`, 'warn', `Power window ${i + 1} is on ${fmtDay(p.date)}, well outside the event dates. Check the date.`)
-    }
-    for (const sp of p.spaces) {
-      if (!s.spaces.includes(sp)) add(`window-unticked-${i}-${sp}`, 'warn', `Power window ${i + 1} is for ${spaceLabel(sp)}, which is not ticked as an event space.`)
-    }
-  })
-  // two different windows for the same space on the same day that overlap
-  {
-    const seen = []
-    s.power.forEach((p, i) => {
-      const a = stamp(p.date, p.on)
-      const b = endStamp(p.date, p.on, p.off)
-      if (a === null || b === null) return
-      for (const sp of p.spaces) {
-        for (const o of seen) {
-          if (o.sp === sp && a < o.b && o.a < b && !(a === o.a && b === o.b)) {
-            add(`window-overlap-${i}-${sp}`, 'warn', `${spaceLabel(sp)} has two overlapping power windows on ${fmtDay(p.date)} (windows ${o.i + 1} and ${i + 1}). Which one applies?`)
-          }
-        }
-        seen.push({ sp, a, b, i })
-      }
-    })
-  }
 
-  // --- more than one day: which day is the dinner?
-  if (s.startDate && s.endDate && s.endDate !== s.startDate && !s.mainDate) {
-    add('main-day', 'warn', `The event runs over several days (${fmtDay(s.startDate)} to ${fmtDay(s.endDate)}) but the sheet gives one set of times. Choose which day the ${str(s.eventType).trim().toLowerCase() || 'main event'} is on.`)
-  }
-  if (s.startDate && s.endDate && s.endDate !== s.startDate && s.mainDate) {
-    add('multi-day', 'info', `Two or more days: the event times, call times and the planner use ${fmtDay(s.mainDate)}. The other days are covered by their own power windows.`)
-  }
+  // --- set-up
+  if (!s.setupDate) add('no-setup', 'info', 'No set-up date is given, so the forecast has no set-up team.')
+  if (s.setupDate && s.startDate && lastSetupDay(s) > s.startDate) add('setup-late', 'error', `Set-up (to ${fmtDay(lastSetupDay(s))}) runs past the day the event starts (${fmtDay(s.startDate)}).`)
+  if (s.setupDate && s.setupEndDate && s.setupEndDate < s.setupDate) add('setup-order', 'error', 'The last set-up day is before the first one.')
+  if (s.setupDate && !s.overnightSetup && (!s.setupStart || !s.setupEnd)) add('setup-times', 'info', 'No set-up hours are given. 07:00 - 19:00 will be assumed.')
 
-  // --- power versus the event
-  if (evStart !== null && s.powerOn) {
-    const on = stamp(day, s.powerOn)
-    if (on !== null && on > evStart) add('power-late', 'error', `Power only comes on at ${hhmm(s.powerOn)}, after the event starts at ${hhmm(s.startTime)}. Lights and sound would not be ready for the guests.`)
-  }
-  if (evEnd !== null && s.powerOn && s.powerOff && !noonTrap(s.powerOn, s.powerOff)) {
-    const off = endStamp(day, s.powerOn, s.powerOff)
-    if (off !== null && off < evEnd) add('power-early', 'error', `Power goes off at ${hhmm(s.powerOff)}, before the event ends at ${hhmm(s.endTime)}.`)
-  }
-  if (evStart !== null && s.staffCall) {
-    const call = stamp(day, s.staffCall)
-    if (call !== null && call >= evStart) add('staff-late', 'error', `Facility staff call time (${hhmm(s.staffCall)}) is not before the event starts (${hhmm(s.startTime)}).`)
-    const on = stamp(day, s.powerOn)
-    if (call !== null && on !== null && call > on) add('staff-after-power', 'warn', `Facility staff arrive at ${hhmm(s.staffCall)}, after power is switched on at ${hhmm(s.powerOn)}.`)
-  } else if (!s.staffCall) add('no-staff-call', 'warn', 'No facility staff call time is given.')
-
-  // --- security
-  const sec = s.security
-  const teams = sec.teams || []
-  if (!teams.length && !str(sec.other).trim()) {
-    if ((guests ?? 0) >= 200) add('no-security', 'warn', `No security team is selected for ${fmtNum(guests)} guests.`)
-  }
-  if (cars !== null && cars > 0 && !teams.includes('parking-attendants')) {
-    add('no-parking-staff', 'warn', `${fmtNum(cars)} cars are expected but parking attendants are not selected.`,
-      withFix('Add parking attendants', (x) => ({ ...x, security: { ...x.security, teams: [...x.security.teams, 'parking-attendants'] } })))
-  }
-  if (sec.layoutRequired && !sec.layoutSent) add('layout', 'warn', 'The security layout and postings diagram is required but is not marked as sent.')
-  const external = teams.filter((t) => SECURITY_TEAMS.find((x) => x.key === t)?.external).map(teamLabel)
-  if (external.length) add('external-teams', 'info', `${external.join(' and ')} ${external.length > 1 ? 'are outside agencies' : 'is an outside agency'}: confirm they have been formally told the call time and place.`)
-  if (teams.length && !sec.call) add('no-sec-call', 'warn', 'Security teams are selected but there is no security call time.')
-  if (teams.length && (!sec.briefingDate || !sec.briefingTime)) add('no-briefing', 'warn', 'Security teams are selected but there is no briefing date and time.')
-  if (sec.call && evStart !== null) {
-    const call = stamp(day, sec.call)
-    if (call !== null && call >= evStart) add('sec-call-late', 'error', `Security call time (${hhmm(sec.call)}) is not before the event starts (${hhmm(s.startTime)}).`)
-  }
-  if (sec.call && sec.briefingDate && sec.briefingTime && day) {
-    const brief = stamp(sec.briefingDate, sec.briefingTime)
-    const call = stamp(day, sec.call)
-    if (brief !== null && call !== null && brief >= call) add('briefing-late', 'error', `The security briefing (${fmtDay(sec.briefingDate)} ${hhmm(sec.briefingTime)}) is not before the security call time (${fmtDay(day)} ${hhmm(sec.call)}).`)
-  }
-
-  // --- set-up and tear-down
-  if (s.setupDate && s.startDate && s.setupDate > s.startDate) add('setup-late', 'error', `Set-up (${fmtDay(s.setupDate)}) is after the event starts (${fmtDay(s.startDate)}).`)
-  if (s.overnightSetup && !s.setupDate) add('overnight-nodate', 'warn', 'Overnight set-up is ticked but no set-up date is given.')
-  if (s.overnightSetup) add('overnight-cover', 'info', 'Overnight set-up: confirm night security, access for the crew and power for the night.')
-  if (s.setupDate && (!s.setupStart || !s.setupEnd)) add('setup-times', 'info', 'No set-up start and end times are given. The Event Planner will assume 07:00 - 19:00; enter the real times to avoid that.')
+  // --- tear-down
   const td = tearDownStart(s)
   if (!s.tearDown.date && !s.tearDown.time && !s.tearDown.immediate) add('no-teardown', 'warn', 'No tear-down is given. Say when it starts, or tick "immediately after the event".')
   if (s.tearDown.date && s.tearDown.time && evEnd !== null) {
     const t = stamp(s.tearDown.date, s.tearDown.time)
     const lastEnd = lastDay(s) && lastDay(s) !== day ? endStamp(lastDay(s), s.startTime, s.endTime) : evEnd
     if (t !== null && lastEnd !== null && t < lastEnd) {
-      add('teardown-early', 'error', `Tear-down starts at ${hhmm(s.tearDown.time)} on ${fmtDay(s.tearDown.date)}, before the event has ended (${fmtDay(dateOfStamp(lastEnd))} ${hhmm(timeOfStamp(lastEnd))}). After a midnight finish, "immediately after" is 00:00 on the NEXT day.`,
+      add('teardown-early', 'error', `Tear-down is dated ${fmtDay(s.tearDown.date)} ${hhmm(s.tearDown.time)}, before the event has ended (${fmtDay(dateOfStamp(lastEnd))} ${hhmm(timeOfStamp(lastEnd))}).`,
         withFix(`Start tear-down at ${hhmm(timeOfStamp(lastEnd))} on ${fmtDay(dateOfStamp(lastEnd))}`, (x) => ({ ...x, tearDown: { ...x.tearDown, date: dateOfStamp(lastEnd), time: timeOfStamp(lastEnd) } })))
     }
   } else if (s.tearDown.immediate && td && !td.given) {
     add('teardown-derived', 'info', `"Immediately after" is taken as ${fmtDay(td.date)} at ${hhmm(td.time)}.`)
   }
 
-  // --- guests, cars and parking
-  const lo = num(s.guestsMin)
-  const hi = num(s.guestsMax)
-  if (lo !== null && hi !== null && lo !== hi) add('range', 'info', `The sheet gives a range (${fmtNum(lo)} - ${fmtNum(hi)}). The Event Planner is set up with ${fmtNum(hi)}, the number the building must cope with.`)
-  if (cars !== null && cars > 0 && !s.carPark.needed) add('car-park', 'warn', `${fmtNum(cars)} cars are expected but a car park is not requested.`)
-  if (s.carPark.needed && !s.carPark.multilevel && cars !== null && cars >= 200) add('car-park-size', 'info', `${fmtNum(cars)} cars is a lot for a single-level car park. Is the multi-level car park needed?`)
-  if (s.carPark.generator) add('car-park-gen', 'info', `Car park generator: confirm fuel for the whole event${s.powerOff ? ` (to ${hhmm(s.powerOff)})` : ''} and who runs it.`)
-
-  // --- contact and sign-off
-  const digits = str(s.contactPhone).replace(/\D/g, '')
-  if (!str(s.contactName).trim() && !digits) add('no-contact', 'warn', 'No customer-service contact is given.')
-  else if (digits.length < 10 || digits.length > 15) add('phone', 'warn', `The contact number "${s.contactPhone}" does not look like a full phone number.`)
-  if (!str(s.authorisedBy).trim() || !s.authorisedDate) add('unauthorised', 'warn', 'The sheet is not signed off (who authorised it, and when).')
-  else {
-    const first = [s.setupDate, s.startDate].filter(Boolean).sort()[0]
-    if (first) {
-      if (s.authorisedDate > first) add('auth-after', 'error', `The sheet was authorised on ${fmtDay(s.authorisedDate)}, after work was due to start (${fmtDay(first)}).`)
-      else {
-        const days = Math.round((stamp(first, '00:00') - stamp(s.authorisedDate, '00:00')) / 1440)
-        if (days < 2) add('short-notice', 'warn', `Only ${days === 0 ? 'the same day' : `${days} day`} of notice: the sheet was authorised on ${fmtDay(s.authorisedDate)}${s.authorisedTime ? ` at ${hhmm(s.authorisedTime)}` : ''} and work starts on ${fmtDay(first)}. Security, parking, cleaners and contractors may not be arranged in time.`)
-      }
-    }
-  }
-
-  // --- technical, seating
-  if (!s.technical.provider) add('no-tech', 'warn', 'Technical services (lights and sound) are not stated: our own supplier or a third party?')
-  else if (s.technical.provider === 'third-party' && !str(s.technical.vendor).trim()) add('no-vendor', 'warn', 'A third party does the lights and sound but no company or contact is named, so gate access cannot be arranged.')
-  const round = num(s.tables.round) || 0
-  const rect = num(s.tables.rect) || 0
-  const seatsPer = num(s.tables.seatsPerRound) || 10
-  const seated = /dinner|banquet|gala|wedding|lunch|reception/i.test(`${s.eventType} ${s.title}`)
-  if (round + rect > 0 && !s.chairs.source) add('no-chairs', 'warn', `${round + rect} table${round + rect === 1 ? ' is' : 's are'} requested but chairs are not: say whether they are ours or a third party's, and how many.`)
-  if (seated && round + rect === 0) add('no-tables', 'warn', 'This looks like a seated event but no tables are requested.')
-  if (round > 0 && guests !== null) {
-    const seats = round * seatsPer
-    if (seats < guests) {
-      const need = Math.ceil((guests - seats) / seatsPer)
-      add('seats', seated ? 'warn' : 'info', `${round} round tables seat about ${fmtNum(seats)} (${seatsPer} per table), fewer than the ${fmtNum(guests)} guests planned for. ${need} more table${need === 1 ? '' : 's'} would be needed to seat everyone${lo !== null && seats < lo ? `; it does not even cover the lowest figure (${fmtNum(lo)})` : ''}. Ignore this if guests stand.`)
-    }
-  }
-  const qty = num(s.chairs.qty)
-  if (qty !== null && guests !== null && qty < guests && seated) add('chairs-short', 'info', `${fmtNum(qty)} chairs for ${fmtNum(guests)} guests.`)
-
-  // --- spaces without power
-  if (!s.powerOn && !s.powerOff) {
-    for (const sp of s.spaces) {
-      if (!s.power.some((p) => p.spaces.includes(sp))) add(`no-power-${sp}`, 'warn', `${spaceLabel(sp)} is in use but has no power time.`)
-    }
-  }
-
   // --- the cleaning plan (only when the site has one)
   if (ctx.plan) {
-    const m = mapToPlan(s, ctx.plan)
-    for (const x of m.missing) add(`plan-${x.key}`, 'info', `${x.label} is not in the cleaning plan, so no cleaning duty posts are counted for it. Cover it from the nearest zone team.`)
+    for (const x of mapToPlan(s, ctx.plan).missing) add(`plan-${x.key}`, 'info', `${x.label} is not in the cleaning plan, so no cleaning duty posts are counted for it.`)
   }
 
-  // --- stale sheets
-  if (ctx.today && day && day < ctx.today) add('past', 'info', `The main event day (${fmtDay(day)}) has passed.`)
+  if (ctx.today && day && lastDay(s) < ctx.today) add('past', 'info', `The event day (${fmtDay(day)}) has passed.`)
 
   return out.sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level])
 }
@@ -389,32 +253,40 @@ export function plannerHandoff(s, plan) {
   const day = mainDay(s)
   const m = mapToPlan(s, plan)
   const guests = planningGuests(s)
-  const lo = num(s.guestsMin)
-  if (guests !== null && lo !== null && lo !== guests) notes.push(`The sheet expects ${fmtNum(lo)} - ${fmtNum(guests)} guests. The planner is set to ${fmtNum(guests)}; change it to see a smaller event.`)
   if (!m.hasPlan) notes.push('The site has no cleaning plan yet, so the spaces were not ticked. They are in the venue text.')
   for (const x of m.missing) notes.push(`${x.label} is not in the cleaning plan, so it adds no cleaners.`)
 
   const phases = {}
   if (s.setupDate) {
-    if (s.setupStart && s.setupEnd) {
-      const endsNext = s.overnightSetup || s.setupEnd <= s.setupStart
-      phases.setup = { on: true, startDate: s.setupDate, startTime: s.setupStart, endDate: endsNext ? addDays(s.setupDate, 1) : s.setupDate, endTime: s.setupEnd }
-    } else {
-      phases.setup = { on: true, startDate: s.setupDate, startTime: '07:00', endDate: s.setupDate, endTime: '19:00' }
-      notes.push('Set-up times were not on the sheet: the usual 07:00 - 19:00 was used.')
+    // day-and-night set-up: two shifts, and the period ends the morning after its last day
+    const startTime = s.setupStart || '07:00'
+    const endTime = s.setupEnd || (s.overnightSetup ? startTime : '19:00')
+    const nextMorning = s.overnightSetup || endTime <= startTime
+    phases.setup = {
+      on: true, startDate: s.setupDate, startTime,
+      endDate: nextMorning ? addDays(lastSetupDay(s), 1) : lastSetupDay(s), endTime,
+      shiftsPerDay: s.overnightSetup ? 2 : 1,
     }
+    if (!s.setupStart || (!s.setupEnd && !s.overnightSetup)) notes.push('Set-up hours were not all on the sheet: 07:00 - 19:00 was used for what was missing.')
   }
   const td = tearDownStart(s)
   if (td) {
-    const from = stamp(td.date, td.time) + 12 * 60 // the sheet gives a start, not a length: the usual 12 hours
-    phases.teardown = { on: true, startDate: td.date, startTime: td.time, endDate: dateOfStamp(from), endTime: timeOfStamp(from) }
-    notes.push(`Tear-down is planned as 12 hours from ${fmtDay(td.date)} ${td.time}; the sheet does not say how long it takes.`)
+    let endDate
+    let endTime = s.tearDown?.endTime || ''
+    if (endTime) endDate = endTime <= td.time ? addDays(td.date, 1) : td.date
+    else {
+      const to = stamp(td.date, td.time) + 12 * 60 // no end given: the usual 12 hours
+      endDate = dateOfStamp(to)
+      endTime = timeOfStamp(to)
+      notes.push(`Tear-down is planned as 12 hours from ${fmtDay(td.date)} ${td.time}; the sheet does not say when it ends.`)
+    }
+    phases.teardown = { on: true, startDate: td.date, startTime: td.time, endDate, endTime, shiftsPerDay: 1 }
   }
 
   const venue = [...s.spaces.map(spaceLabel), ...(str(s.otherSpaces).trim() ? [str(s.otherSpaces).trim()] : [])].join(', ')
   return {
     form: {
-      name: s.title, venue, date: day, startTime: s.startTime, endTime: s.endTime,
+      name: s.title, venue, date: day, endDate: lastDay(s) > day ? lastDay(s) : '', startTime: s.startTime, endTime: s.endTime,
       attendance: guests === null ? '' : String(guests), source: s.reference || '', areas: m.ids, eventId: s.eventId || '',
       // asked for on the sheet but not in the plan: the planner sizes them from the places most like them
       requested: m.hasPlan ? m.missing.map((x) => x.label) : [],
@@ -448,86 +320,51 @@ export function summaryLines(s) {
   const rows = []
   const add = (label, value) => { if (str(value).trim()) rows.push([label, str(value).trim()]) }
   add('Reference', s.reference)
-  add('Type', s.eventType)
   const dates = s.startDate && s.endDate && s.endDate !== s.startDate ? `${fmtDay(s.startDate)} to ${fmtDay(s.endDate)}` : fmtDay(s.startDate)
   add('Dates', dates)
-  if (s.startDate && s.endDate && s.endDate !== s.startDate && s.mainDate) add('Main event day', fmtDay(s.mainDate))
   if (s.startTime || s.endTime) add('Event hours', [tm(s.startTime), tm(s.endTime)].filter(Boolean).join(' - ') + (s.endTime && s.startTime && s.endTime <= s.startTime && s.endTime !== '00:00' ? ' (ends next day)' : ''))
-  add('Guests expected', guestsText(s))
-  const cars = num(s.cars)
-  add('Cars / parking', [cars !== null ? `${fmtNum(cars)} cars` : '', s.carPark.needed ? (s.carPark.multilevel ? 'multi-level car park' : 'car park') : '', s.carPark.generator ? 'with generator' : ''].filter(Boolean).join(', '))
+  add('Guests per day', guestsText(s))
+  add('Car park', s.carPark.multilevel ? 'multi-level car park' : s.carPark.needed ? 'needed' : '')
   add('Spaces in use', [names(s.spaces), str(s.otherSpaces).trim()].filter(Boolean).join(', '))
   add('Entrances in use', s.entrances.join(', '))
-  add('Customer service', [s.contactName, s.contactPhone].filter((x) => str(x).trim()).join(' - '))
-  add('Facility staff call', tm(s.staffCall))
-  const sec = s.security
-  const secTeams = [...sec.teams.map(teamLabel), str(sec.other).trim()].filter(Boolean).join(', ')
-  add('Security teams', secTeams)
-  add('Security call time', tm(sec.call))
-  if (sec.briefingDate || sec.briefingTime) add('Security briefing', [fmtDay(sec.briefingDate), tm(sec.briefingTime)].filter(Boolean).join(' '))
-  if (sec.layoutRequired) add('Security layout diagram', sec.layoutSent ? 'sent' : 'REQUIRED - not yet sent')
-  add('Lights and sound', s.technical.provider === 'zmirage' ? 'Zmirage' : s.technical.provider === 'third-party' ? `Third party${str(s.technical.vendor).trim() ? ` (${s.technical.vendor.trim()})` : ''}` : '')
-  const tables = [num(s.tables.round) ? `${num(s.tables.round)} round` : '', num(s.tables.rect) ? `${num(s.tables.rect)} rectangular` : ''].filter(Boolean).join(', ')
-  add('Tables', tables)
-  add('Chairs', s.chairs.source ? `${s.chairs.source === 'ours' ? 'Ours' : 'Third party'}${num(s.chairs.qty) ? `, ${fmtNum(num(s.chairs.qty))}` : ''}` : '')
-  if (s.setupDate) add('Set-up', `${fmtDay(s.setupDate)}${s.setupStart ? ` from ${tm(s.setupStart)}` : ''}${s.setupEnd ? ` to ${tm(s.setupEnd)}` : ''}${s.overnightSetup ? ' (overnight)' : ''}`)
+  if (s.setupDate) {
+    const last = lastSetupDay(s)
+    add('Set-up', `${fmtDay(s.setupDate)}${last !== s.setupDate ? ` to ${fmtDay(last)}` : ''}${s.setupStart ? `, from ${tm(s.setupStart)}` : ''}${s.setupEnd ? ` to ${tm(s.setupEnd)}` : ''}${s.overnightSetup ? ' (day and night)' : ''}`)
+  }
   const td = tearDownStart(s)
-  if (td) add('Tear-down', `${fmtDay(td.date)} from ${tm(td.time)}${td.given ? '' : ' (straight after the event)'}`)
-  if (s.authorisedBy) add('Authorised', `${s.authorisedBy}${s.authorisedDate ? `, ${fmtDay(s.authorisedDate)}` : ''}${s.authorisedTime ? ` ${tm(s.authorisedTime)}` : ''}`)
+  if (td) add('Tear-down', `${fmtDay(td.date)} from ${tm(td.time)}${s.tearDown.endTime ? ` to ${tm(s.tearDown.endTime)}` : ''}${td.given ? '' : ' (straight after the event)'}`)
   return rows
 }
 
 /**
- * Everything that happens, in time order, grouped by day.
- * Power: explicit windows are used as written; spaces in use that have no window on the main day get the general
- * power on / off times. Each row is { at (minutes), time, what, detail, kind }.
+ * What happens, in time order, grouped by day: set-up, each event day, tear-down.
+ * Each row is { at (minutes), time, what, detail, kind }.
  */
 export function buildTimeline(s) {
   const rows = []
   const push = (at, what, detail, kind, timed = true) => { if (at !== null) rows.push({ at, time: timed ? timeOfStamp(at) : '', what, detail: detail || '', kind }) }
-  const day = mainDay(s)
 
   if (s.setupDate) {
-    const a = stamp(s.setupDate, s.setupStart || '00:00')
-    push(a, 'Set-up begins', [s.overnightSetup ? 'Overnight set-up' : '', s.setupStart ? '' : 'start time not given'].filter(Boolean).join(' - '), 'setup', !!s.setupStart)
+    const last = lastSetupDay(s)
+    push(stamp(s.setupDate, s.setupStart || '00:00'), 'Set-up begins', [s.overnightSetup ? 'Day and night' : '', s.setupStart ? '' : 'start time not given'].filter(Boolean).join(' - '), 'setup', !!s.setupStart)
     if (s.setupEnd) {
-      const e = stamp(s.setupDate, s.setupEnd)
-      push(e !== null && a !== null && (e <= a || s.overnightSetup) ? e + 1440 : e, 'Set-up ends', '', 'setup')
+      const e = stamp(last, s.setupEnd)
+      push(e !== null && (s.overnightSetup || s.setupEnd <= (s.setupStart || '')) ? e + 1440 : e, 'Set-up ends', '', 'setup')
     }
   }
-  if (s.security.briefingDate && s.security.briefingTime) push(stamp(s.security.briefingDate, s.security.briefingTime), 'Security briefing', '', 'security')
-  if (day && s.staffCall) push(stamp(day, s.staffCall), 'Facility staff call time', '', 'facility')
-  if (day && s.security.call) {
-    const t = [...s.security.teams.map(teamLabel), str(s.security.other).trim()].filter(Boolean).join(', ')
-    push(stamp(day, s.security.call), 'Security call time', t, 'security')
-  }
 
-  const windowsToday = s.power.filter((p) => p.date === day)
-  const covered = new Set(windowsToday.flatMap((p) => p.spaces))
-  for (const p of s.power) {
-    if (!p.date || !p.on || !p.off) continue
-    const label = names(p.spaces) || 'No space named'
-    push(stamp(p.date, p.on), 'Power ON', label, 'power')
-    push(endStamp(p.date, p.on, p.off), 'Power OFF', label, 'power')
+  const first = mainDay(s)
+  for (let d = first, n = 0; d && d <= (lastDay(s) > first ? lastDay(s) : first) && n < 31; d = addDays(d, 1), n += 1) {
+    push(stamp(d, s.startTime), 'Event starts', `${s.title}${guestsText(s) ? ` - ${guestsText(s)} guests` : ''}`, 'event')
+    push(endStamp(d, s.startTime, s.endTime), 'Event ends', '', 'event')
   }
-  const rest = s.spaces.filter((k) => !covered.has(k))
-  if (day && s.powerOn && rest.length) push(stamp(day, s.powerOn), 'Power ON', `${names(rest)}${covered.size ? ' (general)' : ''}`, 'power')
-  if (day && s.powerOn && s.powerOff && rest.length) push(endStamp(day, s.powerOn, s.powerOff), 'Power OFF', `${names(rest)}${covered.size ? ' (general)' : ''}`, 'power')
-  if (day && s.carPark.generator && s.powerOn) push(stamp(day, s.powerOn), 'Car park generator ON', 'Multi-level car park', 'power')
-  if (day && s.carPark.generator && s.powerOff && s.powerOn) push(endStamp(day, s.powerOn, s.powerOff), 'Car park generator OFF', 'Multi-level car park', 'power')
-
-  const { start, end } = eventWindow(s)
-  push(start, 'Event starts', `${s.title}${guestsText(s) ? ` - ${guestsText(s)} guests` : ''}`, 'event')
-  push(end, 'Event ends', '', 'event')
   const td = tearDownStart(s)
   if (td) push(stamp(td.date, td.time), 'Tear-down starts', td.given ? '' : 'Immediately after the event', 'teardown')
 
-  const order = { setup: 0, facility: 1, security: 2, power: 3, event: 4, teardown: 5 }
+  const order = { setup: 0, event: 1, teardown: 2 }
   rows.sort((a, b) => a.at - b.at || order[a.kind] - order[b.kind])
-  // the same line twice (e.g. a general window equal to an explicit one) is shown once
-  const uniq = rows.filter((r, i) => i === 0 || !(rows[i - 1].at === r.at && rows[i - 1].what === r.what && rows[i - 1].detail === r.detail))
   const days = []
-  for (const r of uniq) {
+  for (const r of rows) {
     const d = dateOfStamp(r.at)
     if (!days.length || days[days.length - 1].date !== d) days.push({ date: d, rows: [] })
     days[days.length - 1].rows.push(r)
@@ -535,35 +372,18 @@ export function buildTimeline(s) {
   return days
 }
 
-/** Per space: its power windows by day (for the power table). */
-export function powerTable(s) {
-  const day = mainDay(s)
-  const out = []
-  for (const sp of s.spaces) {
-    const wins = s.power.filter((p) => p.spaces.includes(sp) && p.date && p.on && p.off).map((p) => ({ date: p.date, on: p.on, off: p.off }))
-    if (day && s.powerOn && s.powerOff && !wins.some((w) => w.date === day)) wins.push({ date: day, on: s.powerOn, off: s.powerOff, general: true })
-    wins.sort((a, b) => (a.date + a.on).localeCompare(b.date + b.on))
-    out.push({ space: spaceLabel(sp), wins })
-  }
-  return out
-}
-
 /** The run sheet as plain text, rich HTML (pastes as tables into Outlook) and a full printable page. */
 export function buildRunSheet(s, issues = []) {
   const summary = summaryLines(s)
   const days = buildTimeline(s)
-  const power = powerTable(s)
   const open = issues.filter((i) => i.level !== 'info')
   const title = `RUN SHEET - ${String(s.title || 'Event').toUpperCase()}`
 
-  const winText = (w) => `${fmtDay(w.date)} ${tm(w.on)} - ${tm(w.off)}${w.general ? ' (general)' : ''}`
   const text = [
     title, '',
     ...summary.map(([k, v]) => `${k}: ${v}`), '',
     ...days.flatMap((d) => [longDate(d.date).toUpperCase(), ...d.rows.map((r) => `  ${r.time ? tm(r.time) : '--:--'}  ${r.what}${r.detail ? ` - ${r.detail}` : ''}`), '']),
-    ...(power.length ? ['POWER BY SPACE', ...power.map((p) => `  ${p.space}: ${p.wins.map(winText).join('; ') || 'no power time given'}`), ''] : []),
     ...(open.length ? ['STILL TO CONFIRM', ...open.map((i) => `  - ${i.text}`), ''] : []),
-    ...(str(s.notes).trim() ? ['NOTES', s.notes.trim(), ''] : []),
   ].join('\n').trim()
 
   const cell = 'border:1px solid #333;padding:4px 8px;font-family:Calibri,Arial,sans-serif;font-size:11pt;vertical-align:top;'
@@ -575,16 +395,12 @@ export function buildRunSheet(s, issues = []) {
   const dayHtml = days.map((d) =>
     tbl(bar(longDate(d.date), '#C55A11') + d.rows.map((r) => `<tr><td style="${cell}white-space:nowrap;font-weight:bold;">${esc(r.time ? tm(r.time) : 'time not given')}</td><td style="${cell}font-weight:bold;">${esc(r.what)}</td><td style="${cell}">${esc(r.detail)}</td></tr>`).join(''))
   ).join('')
-  const powerHtml = power.length
-    ? tbl(bar('POWER BY SPACE', '#375623') + power.map((p) => `<tr><td style="${cell}font-weight:bold;">${esc(p.space)}</td><td colspan="2" style="${cell}">${p.wins.length ? p.wins.map((w) => esc(winText(w))).join('<br>') : 'no power time given'}</td></tr>`).join(''))
-    : ''
   const openHtml = open.length ? tbl(bar('STILL TO CONFIRM', '#C00000') + open.map((i) => `<tr><td colspan="3" style="${cell}">${esc(i.text)}</td></tr>`).join('')) : ''
-  const notesHtml = str(s.notes).trim() ? `<p style="font-family:Calibri,Arial,sans-serif;font-size:11pt;"><b>Notes:</b> ${esc(s.notes.trim()).replace(/\n/g, '<br>')}</p>` : ''
-  const html = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;">${sumHtml}${dayHtml}${powerHtml}${openHtml}${notesHtml}</div>`
+  const html = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;">${sumHtml}${dayHtml}${openHtml}</div>`
 
   // a standalone page for printing / saving as PDF: opened in its own window, so the app's menus are not on the paper
   const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title>` +
     `<style>body{margin:24px;color:#111}table{width:100%;max-width:900px}@media print{body{margin:8mm}table{page-break-inside:auto}tr{page-break-inside:avoid}}</style></head>` +
     `<body>${html}</body></html>`
-  return { title, text, html, page, summary, days, power }
+  return { title, text, html, page, summary, days }
 }

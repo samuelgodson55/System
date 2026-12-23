@@ -1,5 +1,5 @@
 // Helpers for the bulk issue / bulk receive screens.
-import { hasComponents } from './kits'
+import { hasComponents } from './kits.js'
 
 /** Random id for one batch attempt (makes a retry or double-click safe on the server). */
 export function newRequestId() {

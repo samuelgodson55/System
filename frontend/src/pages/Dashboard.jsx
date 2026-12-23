@@ -152,19 +152,24 @@ export default function Dashboard() {
       {canSwitchSites && isMultiSite && <SitesOverview />}
 
       {faults.open > 0 && (
-        <Link to="/faults" className={`card flex flex-wrap items-center gap-4 p-4 hover:shadow-md ${faults.missing > 0 ? 'border-rose-200 bg-rose-50' : 'border-amber-200 bg-amber-50'}`}>
+        <Link to="/faults" className={`card grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 p-4 hover:shadow-md sm:grid-cols-[auto_minmax(0,1fr)_auto] ${faults.missing > 0 ? 'border-rose-200 bg-rose-50' : 'border-amber-200 bg-amber-50'}`}>
           <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${faults.missing > 0 ? 'bg-rose-500' : 'bg-amber-500'}`}>
             <Wrench className="h-5 w-5 text-white" />
           </div>
-          <div className="flex-1">
+          <div className="min-w-0">
             <p className={`font-semibold ${faults.missing > 0 ? 'text-rose-900' : 'text-amber-900'}`}>
               {faults.open} open {faults.open === 1 ? 'record' : 'records'} across {faults.itemsAffected} {faults.itemsAffected === 1 ? 'item' : 'items'}
             </p>
             <p className={`text-sm ${faults.missing > 0 ? 'text-rose-800' : 'text-amber-800'}`}>
-              {faults.unusable} out of service · {faults.usable} usable with fault · {faults.missing || 0} missing · {faults.unaccounted || 0} unaccounted
+              {/* each count wraps as a whole, never between the number and its words */}
+              <span className="flex flex-wrap gap-x-3">
+                {[[faults.unusable, 'out of service'], [faults.usable, 'usable with fault'], [faults.missing || 0, 'missing'], [faults.unaccounted || 0, 'unaccounted']].map(([n, label]) => (
+                  <span key={label} className="whitespace-nowrap">{n} {label}</span>
+                ))}
+              </span>
             </p>
           </div>
-          <span className={`text-sm font-medium underline ${faults.missing > 0 ? 'text-rose-900' : 'text-amber-900'}`}>View faults &amp; missing items</span>
+          <span className={`col-start-2 text-sm font-medium underline sm:col-start-3 ${faults.missing > 0 ? 'text-rose-900' : 'text-amber-900'}`}>View faults &amp; missing items</span>
         </Link>
       )}
 
@@ -192,11 +197,11 @@ export default function Dashboard() {
                   to={`/inventory/${item.id}`}
                   className="flex items-center justify-between px-5 py-3 hover:bg-slate-50"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-sm font-medium">{item.name}</p>
                     <p className="text-xs text-slate-400">{item.sku}</p>
                   </div>
-                  <div className="text-right">
+                  <div className="shrink-0 whitespace-nowrap text-right">
                     <p className="text-sm font-semibold text-red-600">{fmtQty(item.quantity)} {item.itemType === 'kit' ? 'sets' : baseAbbr(item, units)}</p>
                     <p className="text-xs text-slate-400">Reorder at {item.reorderLevel}</p>
                   </div>

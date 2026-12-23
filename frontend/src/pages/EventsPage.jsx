@@ -230,7 +230,7 @@ export default function EventsPage() {
                   </p>
                   <p className="text-primary-600">{txnCount} stock transaction(s)</p>
                 </div>
-                <div className="mt-4 flex gap-2 border-t border-slate-100 pt-3">
+                <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                   <Link
                     to={`/events/${evt.id}`}
                     className="btn-ghost flex-1 text-xs text-primary-600"

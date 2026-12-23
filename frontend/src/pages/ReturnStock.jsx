@@ -178,6 +178,7 @@ export default function ReturnStock() {
             kit={active.item}
             balance={active.balance}
             onCancel={() => setActive(null)}
+            onUndone={() => { setSuccess(null); reload() }}
             onDone={(r) =>
               finish({ kind: 'kit', item: active.item.name, recipient: active.balance.recipient, ...r })
             }

@@ -427,7 +427,7 @@ export default function ReplacedParts() {
               <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
                 {repairs.entries.map((r) => (
                   <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
                       <p className="truncate text-sm font-medium">{r.itemName}</p>
                       <p className="text-xs text-slate-500">
                         {[r.repairer && `With ${r.repairer}`, r.reference && `Ref ${r.reference}`, r.department, r.equipment].filter(Boolean).join(' · ')}

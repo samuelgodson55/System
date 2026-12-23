@@ -3,6 +3,7 @@ import { toast } from '../utils/toast'
 import { isLowStock } from '../utils/lowStock'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowUpFromLine, Wrench, Package, PackageOpen, Info, AlertCircle, Lock } from 'lucide-react'
+import useListNavigation from '../hooks/useListNavigation'
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import SearchBar from '../components/SearchBar'
@@ -26,6 +27,8 @@ import { useFormErrors } from '../hooks/useFormErrors'
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
 import { useUndoToast } from '../hooks/useUndoToast'
 import { lineLabel } from '../utils/format'
+import { kitUndoIds } from '../utils/kitUndo'
+import { purposeText } from '../utils/issuePurpose'
 import { makeMatcher, matchesAllWords } from '../utils/search'
 
 const emptyForm = {
@@ -140,6 +143,15 @@ function SingleIssue() {
       }
     }
   }
+
+  const shownRows = rows.slice(0, 30)
+  const chooseRow = (row) => handleSelect(row.item, row.kind === 'piece' ? row.comp.id : null)
+  const nav = useListNavigation({
+    count: shownRows.length,
+    isDisabled: (i) => !!shownRows[i]?.item.issueHeld,
+    onSelect: (i) => chooseRow(shownRows[i]),
+    resetKey: search,
+  })
 
   // Deep link from the Inventory page: /issue?item=ID&component=ID
   useEffect(() => {
@@ -267,14 +279,21 @@ function SingleIssue() {
       (isKit && (sets !== '1' || Object.values(pieceQty).some((v) => Number(v) > 0))))
   useUnsavedChanges(dirty)
 
+  const eventName = events.find((e) => e.id === form.eventId)?.name
+
+  // same "Undo" banner as a plain item; the server takes the whole kit entry back, pieces and all
+  const notifyKit = (res, what, message) =>
+    notify({ message, ids: kitUndoIds(res), itemIds: [liveItem.id], undoneMessage: `Undone – ${what} is back in stock.` })
+
   const submitKit = async () => {
     const kit = liveItem
+    const purpose = purposeText(form.source, eventName)
     if (kitMode === 'whole') {
-      await issueKit({ itemId: kit.id, mode: 'whole', sets: setsNumber, ...people })
-      toast.success(
+      const res = await issueKit({ itemId: kit.id, mode: 'whole', sets: setsNumber, ...people })
+      notifyKit(res, `${setsNumber} ${setsNumber === 1 ? 'set' : 'sets'} of ${kit.name}`,
         <>
           Issued <strong>{setsNumber} {setsNumber === 1 ? 'set' : 'sets'}</strong> of <strong>{kit.name}</strong> to{' '}
-          <strong>{form.recipient}</strong> – all {kit.componentPieces * setsNumber} pieces are logged against them.
+          <strong>{form.recipient}</strong> for <strong>{purpose}</strong> – all {kit.componentPieces * setsNumber} pieces are logged against them.
         </>
       )
     } else {
@@ -283,10 +302,10 @@ function SingleIssue() {
         .filter((l) => l.quantity > 0)
       const res = await issueKit({ itemId: kit.id, mode: 'pieces', lines, ...people })
       const total = lines.reduce((n, l) => n + l.quantity, 0)
-      toast.success(
+      notifyKit(res, `${total} ${total === 1 ? 'piece' : 'pieces'} from ${kit.name}`,
         <>
           Issued <strong>{total} {total === 1 ? 'piece' : 'pieces'}</strong> from <strong>{kit.name}</strong> to{' '}
-          <strong>{form.recipient}</strong>
+          <strong>{form.recipient}</strong> for <strong>{purpose}</strong>
           {res.setsOpened > 0 && ` (${res.setsOpened} complete ${res.setsOpened === 1 ? 'set was' : 'sets were'} opened)`}.
         </>
       )
@@ -328,6 +347,7 @@ function SingleIssue() {
         performedBy: user?.name || 'Unknown',
       }
       const label = lineLabel(qty, unitAbbr, sent.item.name)
+      const purpose = purposeText(payload.source, eventName, payload.eventPhase)
       reset()
       addTransaction(payload)
         .then((saved) => {
@@ -335,7 +355,7 @@ function SingleIssue() {
           notify({
             message: (
               <>
-                Issued <strong>{label}</strong> to <strong>{payload.recipient}</strong>
+                Issued <strong>{label}</strong> to <strong>{payload.recipient}</strong> for <strong>{purpose}</strong>
                 {payload.occurredAt && <> – recorded as {describeMoment(when)}</>}
               </>
             ),
@@ -380,20 +400,18 @@ function SingleIssue() {
             onChange={setSearch}
             placeholder="Search by name or SKU — or a piece inside a kit…"
             autoFocus={focusSearch}
-            onEnter={() => {
-              const top = rows.find((r) => !r.item.issueHeld)
-              if (top) handleSelect(top.item, top.kind === 'piece' ? top.comp.id : null)
-            }}
+            inputProps={nav.inputProps}
           />
-          <div className="mt-3 max-h-96 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
-            {rows.slice(0, 30).map((row) =>
+          <div {...nav.listProps} aria-label="Items" className="mt-3 max-h-96 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+            {shownRows.map((row, i) =>
               row.kind === 'item' ? (
                 <button
                   key={row.item.id}
                   type="button"
+                  {...nav.optionProps(i)}
                   onClick={() => handleSelect(row.item)}
                   disabled={!!row.item.issueHeld}
-                  className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-60 disabled:hover:bg-slate-50"
+                  className={`flex w-full items-center justify-between px-4 py-3 text-left disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-60 ${i === nav.active ? 'bg-primary-50' : ''}`}
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -427,9 +445,10 @@ function SingleIssue() {
                 <button
                   key={`${row.item.id}-${row.comp.id}`}
                   type="button"
+                  {...nav.optionProps(i)}
                   onClick={() => handleSelect(row.item, row.comp.id)}
                   disabled={!!row.item.issueHeld}
-                  className="flex w-full items-center justify-between bg-slate-50/60 py-3 pl-8 pr-4 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-slate-50/60"
+                  className={`flex w-full items-center justify-between py-3 pl-8 pr-4 text-left disabled:cursor-not-allowed disabled:opacity-60 ${i === nav.active ? 'bg-primary-50' : 'bg-slate-50/60'}`}
                 >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">

@@ -37,13 +37,13 @@ export function useUndoToast() {
               onClick: async () => {
                 if (siteRef.current !== startedIn) {
                   toast.error(`Switch back to ${siteName || 'the site you saved this in'} to undo it.`)
-                  return
+                  return false
                 }
                 try {
                   await undoTransactions(ids, { predictions, itemIds })
                 } catch (e) {
                   toast.error(`Could not undo: ${e.message || 'the server refused it'}`)
-                  return
+                  return e.status && e.status < 500 ? undefined : false // no answer, or a server fault: keep Undo for another try
                 }
                 toast.info(undoneMessage)
                 onUndone?.()

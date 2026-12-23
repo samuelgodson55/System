@@ -1,4 +1,5 @@
 import { UNITS_CHANGED_EVENT, isUnitsChanged, adoptEpoch } from './unitsEpoch'
+import { saveOnce } from './saveOnce'
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
 // A rejected login token ends the session. The app (AuthContext) listens for this event, signs out in place
@@ -129,6 +130,11 @@ async function fetchFile(path) {
   return { blob: await res.blob(), filename: m ? m[1] : null }
 }
 
+// stock saves carry a requestId so a retry cannot book them twice (utils/saveOnce.js)
+const stockSave = (path, data) =>
+  saveOnce([path, getActiveSiteId(), data.type, data.itemId, data.recipient, data.department].join('|'), JSON.stringify(data), (requestId) =>
+    request(path, { method: 'POST', body: JSON.stringify({ ...data, requestId }) }))
+
 export const api = {
   login: (username, password) =>
     request('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
@@ -208,6 +214,11 @@ export const api = {
   renameDepartment: (data) => request('/recipients/departments/rename', { method: 'POST', body: JSON.stringify(data) }),
   getPeopleWithDuplicates: () => request('/recipients/people?duplicates=1'), // { people, duplicates }
   mergePeople: (data) => request('/recipients/merge', { method: 'POST', body: JSON.stringify(data) }),
+  // Switch people to another department together with their past records (admin). Preview is read-only.
+  previewDepartmentSwitch: (ids, department, applyToHistory = true) =>
+    request(`/recipients/switch-preview?ids=${encodeURIComponent(ids.join(','))}&department=${encodeURIComponent(department)}&applyToHistory=${applyToHistory ? 1 : 0}`),
+  switchDepartment: (data) => request('/recipients/switch-department', { method: 'POST', body: JSON.stringify(data) }),
+  undoDepartmentSwitch: (data) => request('/recipients/switch-department/undo', { method: 'POST', body: JSON.stringify(data) }),
   updateRecipient: (id, data) => request(`/recipients/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   getItem: (id) => request(`/items/${id}`),
   // kit piece history that has no ledger line (set opened / loose pieces repacked) + pieces removed from the kit
@@ -273,12 +284,9 @@ export const api = {
   // Issue/return history for a department over a period, classified by stock type
   getDepartmentHistory: (params = {}) => request(`/transactions/department-history${qs(params)}`),
   // Kits: issue whole sets or single pieces, return, receive loose pieces, repack
-  issueKit: (data) =>
-    request('/transactions/kit-issue', { method: 'POST', body: JSON.stringify(data) }),
-  returnKit: (data) =>
-    request('/transactions/kit-return', { method: 'POST', body: JSON.stringify(data) }),
-  receiveKitPieces: (data) =>
-    request('/transactions/kit-receive', { method: 'POST', body: JSON.stringify(data) }),
+  issueKit: (data) => stockSave('/transactions/kit-issue', data),
+  returnKit: (data) => stockSave('/transactions/kit-return', data),
+  receiveKitPieces: (data) => stockSave('/transactions/kit-receive', data),
   repackKit: (id, sets) =>
     request(`/items/${id}/repack`, { method: 'POST', body: JSON.stringify({ sets }) }),
   // Bulk: many items in one all-or-nothing request (a bad line rejects the batch with err.data.lineErrors)
@@ -288,8 +296,7 @@ export const api = {
     request('/transactions/bulk-receive', { method: 'POST', body: JSON.stringify(data) }),
   // Bulk stock import from a spreadsheet: { rows, mode, dryRun?, requestId?, fileName? }. dryRun checks only (nothing is saved).
   importStock: (data) => request('/stock-import', { method: 'POST', body: JSON.stringify(data) }),
-  createTransaction: (data) =>
-    request('/transactions', { method: 'POST', body: JSON.stringify(data) }),
+  createTransaction: (data) => stockSave('/transactions', data),
   /** Admin: edit descriptive fields on a ledger line (quantity / stock unchanged). */
   updateTransaction: (id, data) =>
     request(`/transactions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),

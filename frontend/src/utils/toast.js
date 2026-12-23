@@ -8,6 +8,7 @@
  *   const id = toast.info('Working…'); toast.dismiss(id)
  *
  * Options
+ *             A button labelled 'Undo' turns the notice into a banner that stays (see UNDO_BANNER_MS).
  *   action    { label, onClick }  a button on the notice. onClick may be async: the button shows a busy state
  *             while it runs; the notice closes when it finishes (it stays if onClick throws, so the
  *             person can read the reason - show it with toast.error). Return `false` to keep the notice.
@@ -22,19 +23,25 @@ const listeners = new Set()
 
 export const DEFAULT_DURATION_MS = 5000
 export const ACTION_DURATION_MS = 8000
+/** An "Undo" notice is a banner above the page (components/UndoBanners.jsx), not a short toast. It lasts as long as the
+ *  server accepts an Undo of a stock entry (5 minutes, backend services/undo.js), less a little for the round trip. */
+export const UNDO_BANNER_MS = 290_000
 
 function emit(event) {
   listeners.forEach((l) => l(event))
 }
 
 function push(kind, message, { sticky = false, duration, action, key } = {}) {
+  const banner = action?.label === 'Undo' && typeof action.onClick === 'function'
   const note = {
     id: nextId++,
     kind,
     message,
-    key: key ?? (typeof message === 'string' ? message : null),
+    // two saves with the same wording are still two things to undo, so banners are not merged by their text
+    key: key ?? (!banner && typeof message === 'string' ? message : null),
+    banner,
     action: action && typeof action.onClick === 'function' ? action : null,
-    duration: sticky || duration === 0 ? 0 : duration ?? (action ? ACTION_DURATION_MS : DEFAULT_DURATION_MS),
+    duration: banner ? UNDO_BANNER_MS : sticky || duration === 0 ? 0 : duration ?? (action ? ACTION_DURATION_MS : DEFAULT_DURATION_MS),
   }
   emit({ type: 'add', note })
   return note.id

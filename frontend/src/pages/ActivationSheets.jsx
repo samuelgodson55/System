@@ -74,7 +74,7 @@ export default function ActivationSheets() {
     const f = toForm(saved)
     // dates, sign-off and the link belong to the old event: leaving them would carry stale dates into a new sheet
     const blank = {
-      ...f, title: `${f.title} (copy)`, reference: '', eventId: '', startDate: '', endDate: '', mainDate: '', setupDate: '',
+      ...f, title: `${f.title} (copy)`, reference: '', eventId: '', startDate: '', endDate: '', mainDate: '', setupDate: '', setupEndDate: '',
       authorisedBy: '', authorisedDate: '', authorisedTime: '',
       power: f.power.map((p) => ({ ...p, date: '' })),
       security: { ...f.security, briefingDate: '', layoutSent: false },
@@ -132,7 +132,7 @@ export default function ActivationSheets() {
     <div className="page-header">
       <div>
         <h1 className="page-title">Activation Sheets</h1>
-        <p className="page-subtitle">Fill in the sheet the event team sends, catch what is missing or contradictory, print the run sheet and plan the event.</p>
+        <p className="page-subtitle">Enter the few details the forecast needs from the sheet, catch date and time mistakes, then plan the event.</p>
       </div>
       {view.mode === 'list' && (
         <div className="page-actions"><button type="button" className="btn-primary" onClick={startNew} data-testid="new-sheet"><Plus className="h-4 w-4" /> New activation sheet</button></div>

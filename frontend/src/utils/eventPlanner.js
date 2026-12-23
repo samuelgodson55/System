@@ -6,6 +6,7 @@ export const CREW_FIELDS = [
   { key: 'security', label: 'Additional security (incl. Supervisor & CSO)' },
   { key: 'fm', label: 'FM personnel' },
   { key: 'hse', label: 'HSE personnel' },
+  { key: 'firstaid', label: 'HSE personnel (first-aid standby)' },
   { key: 'hvac', label: 'Technical: HVAC', tech: true },
   { key: 'plumbing', label: 'Technical: Plumbing', tech: true },
   { key: 'electrical', label: 'Technical: Electrical', tech: true },
@@ -59,8 +60,9 @@ export function phaseHours(p) {
 }
 
 /** Hours between two clock times on one event day (an end at or before the start means the next day), or null. */
+// the same start and end time is a full day (07:00 to 07:00 the next morning = 24 hours)
 export function clockHours(start, end) {
-  if (!HM.test(start || '') || !HM.test(end || '') || start === end) return null
+  if (!HM.test(start || '') || !HM.test(end || '')) return null
   const [sh, sm] = start.split(':').map(Number)
   const [eh, em] = end.split(':').map(Number)
   const from = sh * 60 + sm
@@ -218,28 +220,52 @@ export function clockLabel(hhmm) {
 
 const plural = (n, one, many) => (n === 1 ? one : many)
 
-/** The rows of one table from a crew object. Lines with nothing to ask for are left out. */
-function crewGroups(crew = {}, { eventDay = false, consumables = [], cleanersDetail = [] } = {}) {
-  const sec = toCount(crew.security)
-  const fm = toCount(crew.fm)
-  const hse = toCount(crew.hse)
-  const tech = technicalTotal(crew)
-  const cleaners = toCount(crew.cleaners)
+/**
+ * The rows of one table. Lines with nothing to ask for are left out. `shift` is { days, shiftsPerDay, night }: the figures
+ * shown are totals (day + night shift) x days with the working in brackets; with one shift on one day they read as before.
+ */
+function crewGroups(crew = {}, { eventDay = false, consumables = [], cleanersDetail = [], shift = {} } = {}) {
+  const days = shift.days || 1
+  const two = shift.shiftsPerDay === 2
+  const fig = (key) => {
+    const day = toCount(crew[key])
+    const raw = shift.night?.[key]
+    const night = two ? (raw === '' || raw === undefined || raw === null ? day : toCount(raw)) : 0
+    const total = (day + night) * days
+    let how = ''
+    if (total && (two || days > 1)) {
+      const perDay = !two ? `${day} per shift` : night ? `${day} day + ${night} night` : `${day} day shift only`
+      how = ` (${perDay}${days > 1 ? ` × ${days} days` : ''})`
+    }
+    return { total, day, night, how }
+  }
+  const sec = fig('security')
+  const fm = fig('fm')
+  const hse = fig('hse')
+  const aid = fig('firstaid')
+  const parts = TECH_KEYS.map(fig)
+  const sum = (k) => parts.reduce((t, p) => t + p[k], 0)
+  const tech = sum('total')
+  const techHow = tech && (two || days > 1)
+    ? ` (${!two ? `${sum('day')} per shift` : sum('night') ? `${sum('day')} day + ${sum('night')} night` : `${sum('day')} day shift only`}${days > 1 ? ` × ${days} days` : ''})`
+    : ''
+  const cleaners = fig('cleaners')
   return [
-    { label: 'ADDITIONAL SECURITIES (Including Supervisor & CSO)', lines: sec ? [String(sec)] : [] },
+    { label: 'ADDITIONAL SECURITIES (Including Supervisor & CSO)', lines: sec.total ? [`${sec.total}${sec.how}`] : [] },
     {
       label: 'FACILITY TEAM',
       lines: [
-        fm && `${fm} FM personnel`,
-        hse && `${hse} HSE personnel`,
-        tech && `${tech} Technical personnel (HVAC, Plumbing, Electrical & Generator)`,
+        fm.total && `${fm.total} FM personnel${fm.how}`,
+        hse.total && `${hse.total} HSE personnel${hse.how}`,
+        aid.total && `${aid.total} HSE personnel (first-aid standby)${aid.how}`,
+        tech && `${tech} Technical personnel (Mechanical & Electrical)${techHow}`,
       ].filter(Boolean),
     },
     {
       label: 'CLEANERS',
-      lines: cleaners
+      lines: cleaners.total
         ? [
-            eventDay ? `${cleaners} ${plural(cleaners, 'cleaner', 'cleaners')} for the event ${plural(cleaners, 'venue', 'venues')}` : `${cleaners} ${plural(cleaners, 'cleaner', 'cleaners')}`,
+            `${cleaners.total} ${plural(cleaners.total, 'cleaner', 'cleaners')}${eventDay ? ` for the event ${plural(cleaners.total, 'venue', 'venues')}` : ''}${cleaners.how}`,
             ...cleanersDetail.map((l) => String(l || '').trim()).filter(Boolean), // e.g. the cleaning plan's zone breakdown (event day only)
           ]
         : [],
@@ -279,29 +305,37 @@ function usablePhase(p) {
  *            phases: { setup?, teardown? } each { on, startDate, startTime, endDate, endTime, crew, consumables: [{ text }] }, senderName }
  *   returns { subject, text, html, groups, title, tables }
  */
-export function buildEmail({ eventName, venue, date, startTime, endTime, source, crew = {}, consumables = [], phases = {}, senderName, cleanersDetail = [] }) {
+export function buildEmail({ eventName, venue, date, endDate, startTime, endTime, source, crew = {}, consumables = [], phases = {}, senderName, cleanersDetail = [], shift = {}, basis = [] }) {
   const name = String(eventName || '').trim().toUpperCase() || 'EVENT'
   const place = String(venue || '').trim()
-  const day = longDate(date)
+  const first = longDate(date)
+  const several = !!first && !!endDate && endDate > date
+  const day = several ? `${first} to ${longDate(endDate)}` : first
   const from = clockLabel(startTime)
   const to = clockLabel(endTime)
   const window = from && to ? `${from} - ${to}` : from || ''
+  const daily = window && several ? `${window} daily` : window
 
-  const title = [name, day && `(${day})`, place && `(${place.toUpperCase()})`, window].filter(Boolean).join(' ')
-  const groups = crewGroups(crew, { eventDay: true, consumables, cleanersDetail })
+  const title = [name, day && `(${day})`, place && `(${place.toUpperCase()})`, daily].filter(Boolean).join(' ')
+  const groups = crewGroups(crew, { eventDay: true, consumables, cleanersDetail, shift })
 
   const extra = PHASES.filter((ph) => usablePhase(phases?.[ph.key])).map((ph) => {
     const p = phases[ph.key]
     const hrs = phaseHours(p)
+    const days = p.shift?.days || 1
+    const lastDate = days > 1 ? addDays(p.startDate, days - 1) : ''
     const t = [
       name,
-      `(${longDate(p.startDate)})`,
+      lastDate ? `(${longDate(p.startDate)} to ${longDate(lastDate)})` : `(${longDate(p.startDate)})`,
       ph.emailLabel,
       place && `(${place.toUpperCase()})`,
-      phaseWindow(p),
-      `(${Math.round(hrs * 10) / 10} ${hrs === 1 ? 'HR' : 'HRS'})`,
+      // over several days a start-to-finish span would read as one very long shift, so the daily pattern is stated instead
+      days > 1
+        ? p.shift?.shiftsPerDay === 2 ? `DAY AND NIGHT SHIFTS x ${days} DAYS` : `${clockLabel(p.startTime)} - ${clockLabel(p.endTime)} DAILY x ${days} DAYS`
+        : phaseWindow(p),
+      days > 1 ? '' : `(${Math.round(hrs * 10) / 10} ${hrs === 1 ? 'HR' : 'HRS'})`,
     ].filter(Boolean).join(' ')
-    return { key: ph.key, title: t, groups: crewGroups(p.crew, { consumables: p.consumables || [] }), start: minutesOf(p.startDate, p.startTime), phase: true }
+    return { key: ph.key, title: t, groups: crewGroups(p.crew, { consumables: p.consumables || [], shift: p.shift }), start: minutesOf(p.startDate, p.startTime), phase: true }
   }).filter((t) => t.groups.length) // a period with nothing to ask for gets no table
   const hasPhases = extra.length > 0
 
@@ -335,7 +369,11 @@ export function buildEmail({ eventName, venue, date, startTime, endTime, source,
   const tableText = tables
     .map((t) => [t.title, ...t.groups.map((g) => `${g.label}:\n${g.lines.map((l) => `  - ${l}`).join('\n')}`)].join('\n\n'))
     .join('\n\n\n')
-  const text = `Dear Sir,\n\n${intro}\n\n${tableText}\n\n${closings.join('\n\n')}\n\n${sign}`
+  const basisRows = (basis || []).filter((r) => r && r.item)
+  const basisText = basisRows.length
+    ? `\n\nBASIS OF FIGURES\n${basisRows.map((r) => `  - ${r.period}: ${r.item} = ${r.total}${r.working ? ` [${r.working}]` : ''}${r.reason ? `. ${r.reason}` : ''}`).join('\n')}`
+    : ''
+  const text = `Dear Sir,\n\n${intro}\n\n${tableText}${basisText}\n\n${closings.join('\n\n')}\n\n${sign}`
 
   // ---- HTML: inline styles only, so it survives being pasted into Outlook ----
   const cell = 'border:1px solid #333;padding:4px 8px;font-family:Calibri,Arial,sans-serif;font-size:11pt;'
@@ -358,10 +396,16 @@ export function buildEmail({ eventName, venue, date, startTime, endTime, source,
       `${rows}</table>`
     )
   }
+  const basisHtml = basisRows.length
+    ? `<p><b>Basis of figures</b></p><table style="border-collapse:collapse;" cellspacing="0" cellpadding="0">` +
+      `<tr>${['Period', 'Item', 'Total', 'Working', 'Basis'].map((h) => `<td style="${cell}font-weight:bold;background:#DCE6F1;">${h}</td>`).join('')}</tr>` +
+      basisRows.map((r) => `<tr>${[r.period, r.item, r.total, r.working || '-', r.reason || '-'].map((v) => `<td style="${cell}vertical-align:top;">${esc(v)}</td>`).join('')}</tr>`).join('') +
+      `</table>`
+    : ''
   const html =
     `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;">` +
     `<p>Dear Sir,</p><p>${esc(intro)}</p>` +
-    tables.map(tableHtml).join('<p>&nbsp;</p>') +
+    tables.map(tableHtml).join('<p>&nbsp;</p>') + basisHtml +
     closings.map((c) => `<p>${esc(c)}</p>`).join('') + `<p>${esc(sign).replace(/\n/g, '<br>')}</p></div>`
 
   return { subject: title, text, html, groups, title, tables }

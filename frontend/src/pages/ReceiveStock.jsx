@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { toast } from '../utils/toast'
 import { enterFlow } from '../hooks/useEnterFlow'
 import { ArrowDownToLine, History, AlertCircle } from 'lucide-react'
+import useListNavigation from '../hooks/useListNavigation'
 import { useInventory } from '../context/InventoryContext'
 import { useAuth } from '../context/AuthContext'
 import SearchBar from '../components/SearchBar'
@@ -19,6 +20,7 @@ import { useRecipients } from '../hooks/useRecipients'
 import { isTrackedCategory } from '../utils/replacedParts'
 import { useFormErrors } from '../hooks/useFormErrors'
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
+import { kitUndoIds } from '../utils/kitUndo'
 import { useUndoToast } from '../hooks/useUndoToast'
 import { lineLabel } from '../utils/format'
 import { makeMatcher, matchesAllWords } from '../utils/search'
@@ -84,6 +86,9 @@ export default function ReceiveStock() {
     clear()
   }
 
+  const shown = filtered.slice(0, 12)
+  const nav = useListNavigation({ count: shown.length, onSelect: (i) => handleSelect(shown[i]), resetKey: search })
+
   // Is there anything typed that would be lost by leaving? (a picked item alone is not worth a warning)
   const dirty =
     !!selectedItem &&
@@ -140,9 +145,10 @@ export default function ReceiveStock() {
 
   const submitReceive = async () => {
     if (isKit && mode === 'pieces') {
+      let saved
       const lines = piecesChosen.map((c) => ({ componentId: c.id, quantity: Number(pieceQty[c.id]) }))
       try {
-        await receiveKitPieces({
+        saved = await receiveKitPieces({
           itemId: selectedItem.id,
           lines,
           source: form.source,
@@ -158,12 +164,20 @@ export default function ReceiveStock() {
         return
       }
       setHistoryKey((k) => k + 1)
-      toast.success(
-        <>
-          Received <strong>{lines.reduce((n, l) => n + l.quantity, 0)} loose piece(s)</strong> of <strong>{selectedItem.name}</strong>
-          {form.source === 'department' && <> from {form.department.trim()}</>}
-        </>
-      )
+      const count = lines.reduce((n, l) => n + l.quantity, 0)
+      const kitName = selectedItem.name
+      notify({
+        message: (
+          <>
+            Received <strong>{count} loose piece(s)</strong> of <strong>{kitName}</strong>
+            {form.source === 'department' && <> from {form.department.trim()}</>}
+          </>
+        ),
+        ids: kitUndoIds(saved),
+        itemIds: [selectedItem.id],
+        undoneMessage: `Undone – ${count} loose piece(s) of ${kitName} removed again.`,
+        onUndone: () => setHistoryKey((k) => k + 1),
+      })
       // a repair usually brings back several parts: keep "from a department" and the department for the next one
       setForm(form.source === 'department' ? { ...EMPTY_FORM, source: 'department', department: form.department } : { ...EMPTY_FORM })
       setPieceQty({})
@@ -213,7 +227,8 @@ export default function ReceiveStock() {
               {sent.form.source === 'vendor' && sent.form.vendor ? <> from {sent.form.vendor}</> : sent.form.source === 'head_office' ? ' from head office' : sent.form.source === 'department' ? <> from {sent.form.department.trim()}</> : ''}
             </>
           ),
-          ids: sent.item.itemType === 'kit' ? null : saved?.ids,
+          ids: saved?.ids,
+          itemIds: [sent.item.id],
           predictions: [{ itemId: sent.item.id, type: 'receive', quantity: baseQty }],
           undoneMessage: `Undone – ${label} removed from stock again.`,
           onUndone: () => setHistoryKey((k) => k + 1),
@@ -294,14 +309,16 @@ export default function ReceiveStock() {
             onChange={setSearch}
             placeholder="Search by name or SKU…"
             autoFocus={focusSearch}
-            onEnter={() => filtered[0] && handleSelect(filtered[0])}
+            inputProps={nav.inputProps}
           />
-          <div className="mt-3 max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
-            {filtered.slice(0, 12).map((item) => (
+          <div {...nav.listProps} aria-label="Items" className="mt-3 max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+            {shown.map((item, i) => (
               <button
                 key={item.id}
+                type="button"
+                {...nav.optionProps(i)}
                 onClick={() => handleSelect(item)}
-                className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-slate-50"
+                className={`flex w-full items-center justify-between px-4 py-3 text-left ${i === nav.active ? 'bg-primary-50' : ''}`}
               >
                 <div>
                   <p className="text-sm font-medium">{item.name}</p>

@@ -192,8 +192,9 @@ main table > tbody > tr:hover { background-color: rgb(248 250 252 / 0.8); }
 /* =====================================================================================================
    Phone polish
    ===================================================================================================== */
-/* long names, SKUs and emails wrap instead of pushing a card wider than the screen */
-main { overflow-wrap: anywhere; }
+/* long names, SKUs and emails wrap instead of pushing a card wider than the screen. break-word, not
+   "anywhere": "anywhere" lets a narrow flex column shrink to single letters, splitting ordinary words. */
+main { overflow-wrap: break-word; }
 main table { overflow-wrap: normal; }
 /* tapping a row-like control gives instant feedback on touch screens (no hover there) */
 @media (hover: none) {
@@ -210,5 +211,14 @@ main table { overflow-wrap: normal; }
   [role='dialog'] .btn { min-height: 2.75rem; }
   .tab-list { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .tab-list::-webkit-scrollbar { display: none; }
+}
+@media (max-width: 639px) {
+  /* there is no hover on a phone to reveal a cut-off name, so names wrap onto more lines instead of ending in "..."
+     (dropdown buttons and lists keep one line) */
+  main .truncate:not([aria-haspopup] *):not([role='listbox'] *) { white-space: normal; overflow-wrap: anywhere; }
+  /* short hints such as "dd-mmm-yyyy" fit their box; typed text stays 16px so iOS does not zoom */
+  main input::placeholder { font-size: 13px; }
+  /* a one-column grid may not grow wider than the screen because of something unbreakable inside it */
+  main .grid:not([class*=' grid-cols-']):not([class^='grid-cols-']) { grid-template-columns: minmax(0, 1fr); }
 }
 @media print { nav[aria-label='Quick links'] { display: none !important; } }
