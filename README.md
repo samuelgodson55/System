@@ -318,6 +318,7 @@ from it** (for example a part taken off equipment during a repair). They are boo
 and wait on record until management disposes of them or exchanges them with the supplier. An administrator marks which
 categories hold such parts (recycle icon under Inventory → Categories). Disposals and exchanges are recorded by a manager or
 administrator. See [`CHANGELOG-replaced-parts.md`](docs/changelog/CHANGELOG-replaced-parts.md) (original build) and [`CHANGELOG-recovered-parts-rename.md`](docs/changelog/CHANGELOG-recovered-parts-rename.md) (the rename) and [`CHANGELOG-recovered-parts-performance.md`](docs/changelog/CHANGELOG-recovered-parts-performance.md) (speed and the overdue badge).
+Kits and kit pieces handed back by a department are listed under *Kits & pieces*, where a manager assesses them the same way (see [`CHANGELOG-recovered-kits-assessment.md`](docs/changelog/CHANGELOG-recovered-kits-assessment.md)) and staff reissue them by the same rules as other recovered parts – only what is assessed as reusable, oldest first (see [`CHANGELOG-recovered-kits-reissue.md`](docs/changelog/CHANGELOG-recovered-kits-reissue.md)).
 Not to be confused with **Return Stock**, which books back items that *were* issued out.
 
 ## Profile & branding
