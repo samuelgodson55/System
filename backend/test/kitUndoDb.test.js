@@ -233,3 +233,39 @@ test('a retried single-item save (including a split return) is recognised', opts
     assert.equal((await state(kit)).txns, was + (name === 'one' ? 1 : 2))
   }
 })
+
+// a kit saved without any pieces listed goes through the ordinary issue / return forms
+const makeBareKit = async (sets) => (await query(
+  `INSERT INTO items (sku, name, category, quantity, reorder_level, item_type, site_id) VALUES ($1, $1, $2, $3, 0, 'kit', $4) RETURNING id`,
+  [`BARE-${Date.now()}-${++n}`, category, sets, siteId])).rows[0].id
+const bareLine = async (id, type, qty) => {
+  await query('UPDATE items SET quantity = quantity + $2 WHERE id = $1', [id, type === 'issue' ? -qty : qty])
+  return (await query(
+    `INSERT INTO transactions (item_id, type, quantity, unit_quantity, source, recipient, department, performed_by)
+     VALUES ($1, $2, $3, $3, 'site', 'Sam', 'Gen', 'tester') RETURNING id`, [id, type, qty])).rows[0].id
+}
+const bareSets = async (id) => Number((await query('SELECT quantity FROM items WHERE id = $1', [id])).rows[0].quantity)
+
+test('kit with no listed pieces: issue and return can be undone', opts, async () => {
+  const id = await makeBareKit(5)
+  const issued = await bareLine(id, 'issue', 2)
+  await tick()
+  const returned = await bareLine(id, 'return', 1)
+  assert.match(await refused(() => undo([issued])), /^409 Sam has already returned/)
+  await undo([returned])
+  assert.equal(await bareSets(id), 3)
+  await undo([issued])
+  assert.equal(await bareSets(id), 5)
+})
+
+test('kit with no listed pieces: an administrator can delete an old issue', opts, async () => {
+  const id = await makeBareKit(4)
+  await remove(await bareLine(id, 'issue', 2))
+  assert.equal(await bareSets(id), 4)
+})
+
+test('kit with no listed pieces: a fractional quantity comes back exactly', opts, async () => {
+  const id = await makeBareKit(10)
+  await undo([await bareLine(id, 'issue', 1.4)])
+  assert.equal(await bareSets(id), 10)
+})
