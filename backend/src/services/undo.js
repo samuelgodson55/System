@@ -60,6 +60,7 @@ async function pieceBalance(client, itemId, componentId, recipient, department) 
  *   - not enough loose pieces to take out: complete sets are opened (and the pieces they hold become loose);
  *   - pieces came back: whenever every piece has a full set's worth loose, they snap back together into sets.
  * A set-level receipt (sets received as sets) carries no piece lines, so it takes complete sets off the shelf.
+ * A kit that lists no contents has no piece lines at all: reversing its issue or return just moves the sets back.
  * Refused when the stock in store is no longer enough (it has been issued out since).
  *
  * `lines` = the kit's removed rows, each with `kind` ('piece' | 'set-receive' | other = no stock of its own).
@@ -87,13 +88,16 @@ async function reverseKitStock(client, item, lines, action) {
   const move = new Map() // piece -> pieces going back into store (negative: leaving it)
   let setsMove = 0
   for (const t of lines) {
-    const q = wholeQty(t.quantity)
+    // pieces are counted in whole numbers; a set line can be a fraction on a kit with no listed contents (1.4)
+    const q = t.kind === 'piece' ? wholeQty(t.quantity) : Number(t.quantity)
     if (t.kind === 'piece') {
       const c = byId.get(t.component_id)
       if (!c) continue // a piece that is no longer part of the kit has no counter to correct
       move.set(c.id, (move.get(c.id) || 0) + (t.type === 'issue' ? q : -q))
     } else if (t.kind === 'set-receive') {
       setsMove -= q
+    } else if (t.kind === 'set-plain') {
+      setsMove += t.type === 'issue' ? q : -q
     }
   }
 
@@ -104,7 +108,7 @@ async function reverseKitStock(client, item, lines, action) {
       : 'Deleting this entry would make the stock negative – some of it has since been issued, so delete those entries first'
   )
   const startSets = Number(item.quantity)
-  let sets = startSets + setsMove
+  let sets = tidyQty(startSets + setsMove)
   if (sets < 0) throw negative
 
   const loose = new Map(comps.map((c) => [c.id, c.loose_quantity + (move.get(c.id) || 0)]))
@@ -130,7 +134,7 @@ async function reverseKitStock(client, item, lines, action) {
   await setLooseMany(client, item.id, comps
     .filter((c) => loose.get(c.id) !== c.loose_quantity)
     .map((c) => ({ id: c.id, loose: loose.get(c.id) })))
-  if (sets !== startSets) await setSets(client, item.id, sets - startSets)
+  if (sets !== startSets) await setSets(client, item.id, roundQty(sets - startSets))
   // the "set opened" / "repacked" notes of the deleted entries describe things that no longer happened: take back as many as the
   // shelf actually went back by (a set that stays open for another entry keeps its note)
   await retirePieceEvents(client, item.id, { kind: 'opened', sets: closed, lines })
@@ -185,6 +189,12 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
   const inEntry = new Set(unique)
   const hasPieces = new Set(rows.filter((t) => t.parent_txn_id && inEntry.has(t.parent_txn_id)).map((t) => t.parent_txn_id))
   let sawKit = false
+  // kits that list no contents (a vacuum cleaner saved as "Kit"): their issues and returns are plain counts of sets
+  const { rows: listed } = await client.query(
+    'SELECT DISTINCT kit_id FROM kit_components WHERE kit_id = ANY($1::uuid[]) AND is_active',
+    [itemIds]
+  )
+  const hasContents = new Set(listed.map((r) => r.kit_id))
   for (const t of rows) {
     const item = items.get(t.item_id)
     // a ledger line belongs to its item's site; one from another site does not exist as far as this request is concerned
@@ -199,6 +209,9 @@ export async function reverseLedgerLines(client, ids, { siteId, action = 'undo',
       else if (folded.has(t.id)) t.kind = 'set-closer' // a further set line / the automatic closing line: ledger only
       else if (t.type === 'receive' && !t.parent_txn_id) t.kind = 'set-receive' // complete sets received as sets
       else if (t.type === 'return' && AUTO_CLOSE.test(t.notes || '')) t.kind = 'set-closer'
+      // no contents now and none edited since: the line moved exactly its own quantity of sets
+      else if (!hasContents.has(t.item_id) && !t.contents_changed && (t.type === 'issue' || t.type === 'return')) t.kind = 'set-plain'
+      else if (t.contents_changed) throw new HttpError(409, action === 'undo' ? CHANGED : CHANGED_DELETE)
       else throw new HttpError(400, KIT_REFUSED) // a set line whose stock effect cannot be told: correct it with a new entry
     }
     if (action === 'undo') {

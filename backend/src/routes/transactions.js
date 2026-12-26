@@ -18,6 +18,7 @@ import { OUTCOME_SOURCES, REGISTER_SOURCES, REPAIRED_SOURCE } from '../services/
 import { bulkIssue, bulkReceive } from '../services/bulk.js'
 import { runOnce } from '../services/idempotency.js'
 import { saveOnce } from '../services/saveOnce.js'
+import { getDueSoonDays, listDue, readDueDate, setDueDate } from '../services/dueDates.js'
 import { readEventPhase, tagEventPhase, withReturnPhases } from '../services/eventPhase.js'
 import { reverseLedgerLines, MAX_UNDO_LINES } from '../services/undo.js'
 import { assertPlaceUnchanged, handOver, sameSaveLines } from '../services/ledgerEdit.js'
@@ -399,6 +400,50 @@ router.get('/outstanding', async (req, res) => {
   }
 })
 
+/** Return-date reminders. GET /due?today=YYYY-MM-DD  |  PATCH /due { ids, dueDate } (null removes the date) */
+router.get('/due', async (req, res) => {
+  try {
+    const soonDays = await getDueSoonDays({ query })
+    res.json(await listDue({ query }, { siteId: req.siteId, today: req.query.today, soonDays }))
+  } catch (e) {
+    if (!(e instanceof HttpError)) console.error(e)
+    res.status(e.status || 500).json({ error: e instanceof HttpError ? e.message : 'Failed to fetch return dates' })
+  }
+})
+
+router.patch('/due', requireStockOperator, async (req, res) => {
+  try {
+    const { ids, dueDate = null } = req.body || {}
+    if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(isUuid)) {
+      return res.status(400).json({ error: 'ids must be a list of valid ids' })
+    }
+    await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT MAX(t.created_at) AS issued, COUNT(*)::int AS n, MAX(i.name) AS item, MAX(t.recipient) AS recipient,
+                MAX(t.due_date)::text AS was,
+                BOOL_OR(i.item_type = 'consumable') AS consumable FROM transactions t JOIN items i ON i.id = t.item_id
+         WHERE t.id = ANY($1::uuid[]) AND t.type = 'issue' AND i.site_id = $2`,
+        [ids, req.siteId]
+      )
+      if (rows[0].n !== new Set(ids).size) throw new HttpError(404, 'That entry no longer exists – refresh the list')
+      const next = readDueDate(dueDate, rows[0].issued)
+      if (next && rows[0].consumable) throw new HttpError(400, 'Consumables don’t have a return date')
+      await setDueDate(client, ids, next)
+      if (next !== rows[0].was) {
+        await recordAudit(client, req, {
+          action: 'ledger.due_date_changed', entityType: 'ledger', entityId: ids[0], entityLabel: rows[0].item,
+          summary: `${next ? `Set the return date to ${next}` : 'Removed the return date'} – ${rows[0].item}, ${rows[0].recipient}`,
+          changes: { 'Return by': { from: rows[0].was, to: next } },
+        })
+      }
+    })
+    res.json({ ok: true })
+  } catch (e) {
+    if (!(e instanceof HttpError)) console.error(e)
+    res.status(e.status || 500).json({ error: e instanceof HttpError ? e.message : 'Failed to change the return date' })
+  }
+})
+
 /**
  * Outstanding balances by recipient for an item (for return flow).
  * GET /api/transactions/outstanding/:itemId?search=&page=&limit=
@@ -595,35 +640,48 @@ function kitHandler(fn, label, { saveRecipient = false } = {}) {
 // Sources that only the Recovered Parts and Faults & Missing screens may write (POST / refuses them the same way)
 const reservedSource = (source) => OUTCOME_SOURCES.includes(source) || source === REPAIRED_SOURCE || FAULT_SOURCES.includes(source)
 // A kit can be reissued only from Recovered Parts → Kits & pieces, which checks the assessment; Issue Stock cannot write that source
-router.post('/kit-issue', requireStockOperator, (req, res, next) => (OUTCOME_SOURCES.includes(req.body?.source) || req.body?.source === REPAIRED_SOURCE ? res.status(400).json({ error: 'Invalid source' }) : next()), kitHandler((client, p) => {
-  if (p.mode === 'pieces') return issuePieces(client, p)
-  if (p.mode === 'whole') return issueWholeKit(client, p)
-  throw new HttpError(400, "mode must be 'whole' or 'pieces'")
+router.post('/kit-issue', requireStockOperator, (req, res, next) => (OUTCOME_SOURCES.includes(req.body?.source) || req.body?.source === REPAIRED_SOURCE ? res.status(400).json({ error: 'Invalid source' }) : next()), kitHandler(async (client, p) => {
+  if (p.mode !== 'pieces' && p.mode !== 'whole') throw new HttpError(400, "mode must be 'whole' or 'pieces'")
+  const dueDate = readDueDate(p.dueDate, p.occurredAt || undefined)
+  const res = p.mode === 'pieces' ? await issuePieces(client, p) : await issueWholeKit(client, p)
+  // a whole set is dated on its set line only, so it is reminded about once, not once per piece
+  if (dueDate) await setDueDate(client, res.parent ? [res.parent.id] : res.transactions.map((t) => t.id), dueDate)
+  return res
 }, 'Failed to issue kit', { saveRecipient: true }))
 router.post('/kit-return', requireStockOperator, kitHandler(returnKit, 'Failed to return kit'))
 router.post('/kit-receive', requireStockOperator, (req, res, next) => (reservedSource(req.body?.source) ? res.status(400).json({ error: 'Invalid source' }) : next()), kitHandler(async (client, p) => receivePieces(client, await prepareKitReceipt(client, p)), 'Failed to receive pieces'))
 
 /**
- * Book back everything one person has out for the listed items, all-or-nothing.
- *  POST /return-batch  { recipient, department, itemIds: [uuid], notes }
- * Consumables are refused (they are returned one at a time with an exact quantity).
+ * Book back several items from one person, all-or-nothing.
+ *  POST /return-batch  { recipient, department, lines: [{ itemId, quantity?, reason? }] | itemIds: [uuid], notes, requestId? }
+ * No quantity = everything still out. Consumables must name one. `requestId` makes a retry safe.
  */
 router.post('/return-batch', requireStockOperator, async (req, res) => {
   try {
-    const b = req.body || {}
-    if (!Array.isArray(b.itemIds) || !b.itemIds.every(isUuid)) {
+    const { requestId, ...b } = req.body || {}
+    if (b.lines !== undefined && !(Array.isArray(b.lines) && b.lines.every((l) => l && typeof l === 'object'))) {
+      return res.status(400).json({ error: 'lines must be a list' })
+    }
+    const lines = b.lines?.map((l) => ({ itemId: l.itemId, quantity: l.quantity, reason: clean(l.reason) }))
+    const itemIds = lines ? lines.map((l) => l.itemId) : b.itemIds
+    if (!Array.isArray(itemIds) || !itemIds.every(isUuid)) {
       return res.status(400).json({ error: 'itemIds must be a list of valid item ids' })
     }
-    const result = await withTransaction(stamped(req, async (client) => {
-      await assertItemsInSite(client, req.siteId, b.itemIds, (m) => new HttpError(404, m))
-      return returnEverything(client, {
-        itemIds: b.itemIds,
-        recipient: clean(b.recipient),
-        department: clean(b.department),
-        notes: clean(b.notes),
-        performedBy: req.user?.name || 'Unknown',
+    const content = { route: req.path, siteId: req.siteId, body: b }
+    const userKey = String(req.user?.id || req.user?.username || req.user?.name || 'user')
+    const result = await withTransaction(stamped(req, (client) =>
+      saveOnce(client, { userKey, requestId, content }, async () => {
+        await assertItemsInSite(client, req.siteId, itemIds, (m) => new HttpError(404, m))
+        return returnEverything(client, {
+          lines,
+          itemIds,
+          recipient: clean(b.recipient),
+          department: clean(b.department),
+          notes: clean(b.notes),
+          performedBy: req.user?.name || 'Unknown',
+        })
       })
-    }))
+    ))
     res.status(201).json(result)
   } catch (e) {
     if (!(e instanceof HttpError)) console.error(e)
@@ -647,7 +705,7 @@ function bulkHandler(fn, label) {
       const { result, replayed } = await runOnce(
         req.user?.id || req.user?.username || req.user?.name || 'user',
         b.requestId,
-        JSON.stringify([req.siteId, b.lines, b.recipient, b.department, b.source, b.eventId, b.vendor, b.notes, b.eventPhase ?? null, b.equipment ?? null, b.reference ?? null, b.handedBy ?? null, b.occurredAt ?? null]),
+        JSON.stringify([req.siteId, b.lines, b.recipient, b.department, b.source, b.eventId, b.vendor, b.notes, b.eventPhase ?? null, b.equipment ?? null, b.reference ?? null, b.handedBy ?? null, b.dueDate || null, b.occurredAt ?? null]),
         () => withTransaction(stamped(req, (client) => fn(client, { ...b, siteId: req.siteId, performedBy: req.user?.name || 'Unknown' }), b))
       )
       res.status(replayed ? 200 : 201).json({ ...result, replayed })
@@ -708,6 +766,7 @@ router.post('/', requireStockOperator, async (req, res) => {
           if (!department) throw new HttpError(400, 'Enter the department the parts came from')
           parts = readPartsDetails(req.body)
         }
+        const dueDate = type === 'issue' ? readDueDate(req.body.dueDate, req.body.occurredAt || undefined) : null
         if (type === 'issue') {
           // add a new recipient to the pick-list / re-use the saved spelling (before any item row is locked)
           const r = await ensureRecipient(client, recipient, department)
@@ -838,6 +897,7 @@ router.post('/', requireStockOperator, async (req, res) => {
           ]
         )
         if (eventPhase && (await tagEventPhase(client, [txnRes.rows[0].id], eventPhase))) txnRes.rows[0].event_phase = eventPhase
+        if (dueDate) await setDueDate(client, [txnRes.rows[0].id], dueDate)
         return txnRes.rows[0]
       })
     }))
@@ -962,7 +1022,7 @@ router.patch('/:id', requireAdmin, async (req, res) => {
     const b = req.body || {}
     const out = await withTransaction(async (client) => {
       const { rows } = await client.query(
-        `SELECT t.*, i.sku, i.name AS item_name, i.site_id, i.item_type
+        `SELECT t.*, t.due_date::text AS due_was, i.sku, i.name AS item_name, i.site_id, i.item_type
          FROM transactions t JOIN items i ON i.id = t.item_id
          WHERE t.id = $1`,
         [req.params.id]
@@ -1069,7 +1129,9 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         }
       }
       const wantsTime = b.restoreOriginalTime === true || (b.occurredAt !== undefined && b.occurredAt !== null && b.occurredAt !== '')
-      if (!Object.keys(changes).length && !wantsTime) {
+      // the "return by" date is saved with the other details, so a refused date saves nothing at all
+      const wantsDue = b.dueDate !== undefined && (b.dueDate || null) !== t.due_was
+      if (!Object.keys(changes).length && !wantsTime && !wantsDue) {
         // nothing changed – return current row without writing audit
         const { rows: mapped } = await client.query(
           `SELECT t.*, kc.name AS component_name FROM transactions t
@@ -1102,6 +1164,16 @@ router.patch('/:id', requireAdmin, async (req, res) => {
       // Admin: change WHEN the line happened (kit lines move together with their set). Checked against the rest of the history.
       const moved = await retimeLine(client, { ...t, recipient: next.recipient, department: next.department }, b, req.user)
       if (moved) changes['Date & time'] = { from: moved.from, to: moved.to }
+      if (wantsDue) {
+        if (b.dueDate && (t.type !== 'issue' || t.item_type === 'consumable' || t.parent_txn_id || isDisposal)) {
+          throw new HttpError(400, 'This entry can’t have a return date')
+        }
+        // checked against the line's date as it is now, after any change of date & time above
+        const { rows: [now] } = await client.query('SELECT created_at FROM transactions WHERE id = $1', [req.params.id])
+        const due = readDueDate(b.dueDate, now.created_at)
+        await setDueDate(client, [req.params.id], due)
+        changes['Return by'] = { from: t.due_was, to: due }
+      }
       if (!Object.keys(changes).length) {
         const { rows: same } = await client.query(
           `SELECT t.*, kc.name AS component_name FROM transactions t

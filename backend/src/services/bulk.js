@@ -22,6 +22,7 @@ import { HttpError, activeComponentCount } from './kits.js'
 import { resolveUnitFactor, applyStockDelta, stockGrid, snapToGrid, roundQty, QTY_EPSILON } from './itemUnits.js'
 import { ensureRecipient } from './recipients.js'
 import { isUuid, clean } from '../middleware/validate.js'
+import { readDueDate, setDueDate } from './dueDates.js'
 import { readEventPhase, tagEventPhase } from './eventPhase.js'
 import { issueHoldFor, holdMessage } from './issueHold.js'
 import { RECEIVE_SOURCE, canonicalDepartment, readPartsDetails } from './partsDetails.js'
@@ -212,6 +213,10 @@ async function bulkRun(client, p) {
   )
   // only when a period was chosen: tag the new lines (same database transaction, so it is all-or-nothing with them)
   if (eventPhase) await tagEventPhase(client, ids, eventPhase)
+  if (type === 'issue') {
+    const dueDate = readDueDate(p.dueDate, p.occurredAt || undefined)
+    if (dueDate) await setDueDate(client, ids, dueDate) // a bad date throws: nothing in the batch is saved
+  }
   const out = parsed.map((l, k) => ({
     transactionId: ids[k],
     itemId: l.itemId,

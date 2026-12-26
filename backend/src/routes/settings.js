@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { query, withTransaction } from '../db/pool.js'
 import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { recordAudit, diffFields } from '../services/audit.js'
+import { DUE_SOON_KEY, MAX_DUE_SOON_DAYS, getDueSoonDays, parseDueSoonDays } from '../services/dueDates.js'
 
 const router = Router()
 
@@ -67,6 +68,43 @@ router.put('/branding', authenticate, requireAdmin, async (req, res) => {
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Failed to save branding' })
+  }
+})
+
+// how many days ahead counts as "due soon" (one figure for the whole company)
+router.get('/reminders', authenticate, async (_req, res) => {
+  try {
+    res.json({ dueSoonDays: await getDueSoonDays({ query }) })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to load reminder settings' })
+  }
+})
+
+router.put('/reminders', authenticate, requireAdmin, async (req, res) => {
+  try {
+    const days = parseDueSoonDays(req.body?.dueSoonDays)
+    if (days === null) return res.status(400).json({ error: `Enter a whole number of days from 0 to ${MAX_DUE_SOON_DAYS}` })
+    await withTransaction(async (client) => {
+      const before = { dueSoonDays: await getDueSoonDays(client) }
+      await client.query(
+        `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [DUE_SOON_KEY, String(days)]
+      )
+      const changes = diffFields(before, { dueSoonDays: days }, ['dueSoonDays'], { dueSoonDays: 'Due soon (days)' })
+      if (Object.keys(changes).length) {
+        await recordAudit(client, req, {
+          action: 'settings.reminders_updated', entityType: 'settings', entityLabel: 'Return reminders',
+          summary: `Set “due soon” to ${days} day${days === 1 ? '' : 's'} before the return date`,
+          changes,
+        })
+      }
+    })
+    res.json({ dueSoonDays: days })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Failed to save reminder settings' })
   }
 })
 

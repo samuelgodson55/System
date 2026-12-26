@@ -24,6 +24,7 @@ export function mapTxn(r) {
     parentTxnId: r.parent_txn_id || null,
     // event planner: the period this issue was tagged with (null = not stated)
     eventPhase: r.event_phase || null,
+    dueDate: r.due_date || null, // "return by" date of an issue
     // recovered parts: what the part came off, the work-order / approval reference, and who handed it in / authorised it
     equipment: r.equipment || null,
     reference: r.reference || null,

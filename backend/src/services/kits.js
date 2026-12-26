@@ -490,6 +490,7 @@ export async function returnKitEverything(client, p) {
   return {
     sets, pieces: lines.reduce((t, l) => t + l.quantity, 0),
     missing: res.missing, autoRepacked: res.autoRepacked,
+    parent: res.parent, children: res.children,
   }
 }
 

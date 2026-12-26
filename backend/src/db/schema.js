@@ -775,6 +775,9 @@ BEGIN
 EXCEPTION WHEN others THEN
   RAISE WARNING 'kit_piece_events keys could not be dropped: %', SQLERRM;
 END $$;
+-- optional "return by" date on an issue line: drives the due-soon / overdue reminders (services/dueDates.js)
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS due_date DATE;
+CREATE INDEX IF NOT EXISTS idx_transactions_due ON transactions (due_date) WHERE due_date IS NOT NULL;
 `
 
 /** Apply the schema using a pg client or pool. */

@@ -143,10 +143,13 @@ export async function resolveReturnAttribution(client, itemId, recipient, depart
 }
 
 /**
- * Return everything one person still has out, for the given items, in a single
- * transaction: either all of it is booked back or none of it is.
- * Consumables are refused here on purpose – they must be returned one at a time with the
- * exact quantity, otherwise "return all" would put used-up stock back on the shelf.
+ * Return several items from one person in a single transaction: either all of them are booked
+ * back or none are.
+ *
+ * `lines` = [{ itemId, quantity?, reason? }] (or just `itemIds`). With no quantity, everything the
+ * person still has of that item comes back. A consumable must name its quantity, so that used-up
+ * stock is never put back on the shelf by accident. A kit always comes back in full here; partial
+ * sets and single pieces use the kit return.
  *
  * Each item's return is attributed to the original issue source(s)/event(s) via FIFO.
  */
@@ -154,12 +157,17 @@ export async function returnEverything(client, p) {
   const recipient = String(p.recipient || '').trim()
   if (!recipient) throw bad('Recipient is required for returns')
   const department = String(p.department || '').trim()
-  const ids = [...new Set(p.itemIds || [])].sort() // fixed order → no deadlocks between requests
+  const wanted = new Map((p.lines || (p.itemIds || []).map((itemId) => ({ itemId }))).map((l) => [l.itemId, l]))
+  if (p.lines && wanted.size !== p.lines.length) throw bad('An item is listed more than once')
+  const ids = [...wanted.keys()].sort() // fixed order → no deadlocks between requests
   if (!ids.length) throw bad('Select at least one item to return')
   if (ids.length > 100) throw bad('Too many items in one return (max 100)')
 
   const returned = []
   const skipped = []
+  const written = [] // every ledger line written (lets a retried request be recognised)
+  const undoIds = [] // what "Undo" needs: plain lines, and one line of each kit entry
+  let undoable = true
   for (const itemId of ids) {
     const { rows } = await client.query(
       'SELECT id, name, quantity, item_type FROM items WHERE id = $1 FOR UPDATE',
@@ -167,32 +175,48 @@ export async function returnEverything(client, p) {
     )
     const item = rows[0]
     if (!item) throw new HttpError(404, 'An item in the list no longer exists')
-    if (item.item_type === 'consumable') {
-      throw bad(`"${item.name}" is a consumable – return it on its own with the exact quantity`)
+    const line = wanted.get(itemId)
+    const asked = line.quantity === undefined || line.quantity === null || line.quantity === '' ? null : tidyQty(line.quantity)
+    if (asked !== null && !(asked > QTY_EPSILON)) throw bad(`"${item.name}": quantity must be greater than 0`)
+    if (item.item_type === 'consumable' && asked === null) {
+      throw bad(`"${item.name}" is a consumable – enter the exact quantity coming back`)
     }
+    const notes = [line.reason ? `Reason: ${line.reason}` : '', p.notes || ''].filter(Boolean).join(' · ') || null
 
     if (item.item_type === 'kit' && (await activeComponentCount(client, itemId)) > 0) {
+      if (asked !== null) throw bad(`"${item.name}" is a kit – use its own return screen for part of it`)
       const res = await returnKitEverything(client, {
         itemId, recipient, department, notes: p.notes, performedBy: p.performedBy,
       })
       if (!res) skipped.push({ itemId, itemName: item.name })
-      else returned.push({ itemId, itemName: item.name, kind: 'kit', sets: res.sets, pieces: res.pieces, missing: res.missing })
+      else {
+        const { parent, children = [] } = res
+        written.push(...[parent, ...children].filter(Boolean).map((t) => t.id))
+        // sets booked with no piece physically back cannot be reversed (same rule as a single kit return)
+        if (parent && !children.length) undoable = false
+        else undoIds.push(...(parent ? [parent.id] : children.map((t) => t.id)))
+        returned.push({ itemId, itemName: item.name, kind: 'kit', sets: res.sets, pieces: res.pieces, missing: res.missing, autoRepacked: res.autoRepacked })
+      }
       continue
     }
 
-    const qty = await returnableBalance(client, itemId, recipient, department)
-    if (!(qty > QTY_EPSILON)) {
+    const balance = await returnableBalance(client, itemId, recipient, department)
+    if (!(balance > QTY_EPSILON)) {
       skipped.push({ itemId, itemName: item.name })
       continue
     }
+    if (asked !== null && asked > balance + QTY_EPSILON) {
+      throw bad(`"${item.name}": only ${balance} can come back from ${recipient}`)
+    }
+    const qty = asked === null ? balance : Math.min(asked, balance)
     await applyStockDelta(client, itemId, qty)
 
     const slices = await resolveReturnAttribution(client, itemId, recipient, department, qty)
     for (const slice of slices) {
-      await client.query(
+      const { rows: [row] } = await client.query(
         `INSERT INTO transactions
          (item_id, type, quantity, unit_quantity, source, event_id, recipient, department, notes, performed_by)
-         VALUES ($1,'return',$2,$2,$3,$4,$5,$6,$7,$8)`,
+         VALUES ($1,'return',$2,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
         [
           itemId,
           slice.quantity,
@@ -200,10 +224,12 @@ export async function returnEverything(client, p) {
           slice.eventId,
           recipient,
           department || null,
-          p.notes || null,
+          notes,
           p.performedBy || 'Unknown',
         ]
       )
+      written.push(row.id)
+      undoIds.push(row.id)
     }
     returned.push({ itemId, itemName: item.name, kind: 'item', quantity: qty })
   }
@@ -211,5 +237,10 @@ export async function returnEverything(client, p) {
   if (!returned.length) {
     throw new HttpError(409, `Nothing is outstanding for ${recipient} any more – refresh the list`)
   }
-  return { returned, skipped }
+  return {
+    returned,
+    skipped,
+    undoIds: undoable && undoIds.length <= 200 ? undoIds : null, // Undo takes at most 200 lines
+    _ids: written,
+  }
 }

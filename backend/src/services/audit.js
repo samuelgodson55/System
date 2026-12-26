@@ -76,6 +76,7 @@ export const ACTIONS = {
   'ledger.updated': A('stock', 'Ledger entry details edited'),
   'ledger.backdated': A('stock', 'Stock recorded as of an earlier date & time'),
   'ledger.retimed': A('stock', 'Ledger entry date & time changed'),
+  'ledger.due_date_changed': A('stock', 'Return date changed'),
   'ledger.reassigned': A('stock', 'Issued stock moved between the site and an event (stock unchanged)'),
   'stock.fault_removed': A('stock', 'Stock taken off (Faults & Missing)'),
   'stock.fault_restored': A('stock', 'Stock added back (Faults & Missing)'),
@@ -99,6 +100,7 @@ export const ACTIONS = {
   'fault.deleted': A('faults', 'Fault record deleted'),
   // settings
   'settings.branding_updated': A('settings', 'Company branding changed'),
+  'settings.reminders_updated': A('settings', 'Return reminder setting changed'),
   'settings.cleaning_plan_saved': A('settings', 'Event-planner cleaning plan saved'),
   'settings.cleaning_plan_removed': A('settings', 'Event-planner cleaning plan removed'),
   'planner.activation_sheet_deleted': A('events', 'Event activation sheet deleted'),
