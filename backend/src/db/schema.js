@@ -778,6 +778,17 @@ END $$;
 -- optional "return by" date on an issue line: drives the due-soon / overdue reminders (services/dueDates.js)
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS due_date DATE;
 CREATE INDEX IF NOT EXISTS idx_transactions_due ON transactions (due_date) WHERE due_date IS NOT NULL;
+
+-- ---- event stock requests: what was asked for, to compare with what was issued -----------------------------------------
+-- One nullable column on events (no new table, so an older backup still restores cleanly), in its OWN guarded block so a
+-- failure here can only disable the monitor, never stop the app. Monitoring only: nothing in stock maths reads it.
+--   stock_requests  {"version":1,"warnAt":80,"lines":[{"itemId","unitId","unitQuantity","note","itemName","sku"}],
+--                    "updatedBy","updatedAt"}
+DO $$ BEGIN
+  ALTER TABLE events ADD COLUMN IF NOT EXISTS stock_requests JSONB;
+EXCEPTION WHEN others THEN
+  RAISE WARNING 'event stock requests column could not be added: %', SQLERRM;
+END $$;
 `
 
 /** Apply the schema using a pg client or pool. */

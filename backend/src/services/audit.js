@@ -71,6 +71,7 @@ export const ACTIONS = {
   // events
   'event.updated': A('events', 'Event edited'),
   'event.deleted': A('events', 'Event deleted'),
+  'event.requests_updated': A('events', 'Event stock request list changed'),
   // stock records
   'ledger.deleted': A('stock', 'Ledger entry deleted (stock corrected)'),
   'ledger.updated': A('stock', 'Ledger entry details edited'),
