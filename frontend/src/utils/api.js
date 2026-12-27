@@ -245,6 +245,10 @@ export const api = {
   getEventTransactionsPage: (id, { limit = 15, offset = 0 } = {}) => request(`/events/${id}/transactions${qs({ limit, offset })}`),
   // What the event used per item, summed by the database over every ledger line (no row cap): { rows, issueEntries, returnEntries }
   getEventUsage: (id) => request(`/events/${id}/usage`),
+  // requested vs issued (monitoring only: none of these books or blocks stock)
+  getEventRequests: (id) => request(`/event-requests/${id}`),
+  saveEventRequests: (id, data) => request(`/event-requests/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  getRequestAlerts: () => request('/event-requests/alerts'),
   createEvent: (data) => request('/events', { method: 'POST', body: JSON.stringify(data) }),
   updateEvent: (id, data) => request(`/events/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteEvent: (id) => request(`/events/${id}`, { method: 'DELETE' }),

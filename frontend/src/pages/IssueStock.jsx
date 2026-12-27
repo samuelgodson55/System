@@ -21,6 +21,7 @@ import { enterFlow } from '../hooks/useEnterFlow'
 import Select from '../components/Select'
 import Field from '../components/Field'
 import EventPeriodField from '../components/EventPeriodField'
+import IssueRequestAdvisory from '../components/requests/IssueRequestAdvisory'
 import BackdateField from '../components/BackdateField'
 import DueDateField from '../components/DueDateField'
 import { BAD_DUE_DATE, hasBadDueDate } from '../utils/due'
@@ -809,6 +810,19 @@ function SingleIssue() {
               value={form.eventPhase}
               onChange={(v) => setForm((f) => ({ ...f, eventPhase: v }))}
               event={activeEvents.find((e) => e.id === form.eventId)}
+            />
+          )}
+
+          {/* requested vs issued: advice only, the Confirm button and the save are unaffected */}
+          {form.source === 'event' && form.eventId && (!isKit || kitMode === 'whole') && (
+            <IssueRequestAdvisory
+              eventId={form.eventId}
+              lines={[{
+                itemId: selectedItem.id,
+                base: isKit
+                  ? setsNumber
+                  : qtyNumber > 0 && form.unitId ? convertToBase(qtyNumber, form.unitId, liveItem) : 0,
+              }]}
             />
           )}
 

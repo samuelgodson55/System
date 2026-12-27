@@ -1,6 +1,6 @@
 import { keepShown, keepShownObjects, keyMap } from '../utils/tableColumns'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, useLocation, Link } from 'react-router-dom'
 import { usePageTitle } from '../hooks/usePageTitle'
 import { RecordNotFound } from '../components/StatusPage'
 import {
@@ -30,6 +30,8 @@ import ColumnPicker from '../components/ColumnPicker'
 import { useColumnChoice } from '../hooks/useColumnChoice'
 import { filterBySearch, normaliseQuery, sumIfSameUnit } from '../utils/usageSearch'
 import { PageSkeleton, RowsSkeleton } from '../components/Skeleton'
+import { useEventRequests } from '../hooks/useEventRequests'
+import EventRequestsCard from '../components/requests/EventRequestsCard'
 import { EVENT_STOCK_ANCHOR } from '../utils/eventLinks'
 import { fetchAllPages, usageLinesAsRows } from '../utils/eventLedger'
 
@@ -92,6 +94,14 @@ export default function EventDetail() {
   }, [usageSearch])
 
   const event = events.find((e) => e.id === id)
+
+  // The request list has its own tab, so a long one never pushes the stock details down. #requests links open it.
+  const { hash, key: navKey } = useLocation()
+  const tabFromHash = hash === '#requests' ? 'requests' : 'stock'
+  const [tab, setTab] = useState(tabFromHash)
+  useEffect(() => setTab(tabFromHash), [id, navKey, tabFromHash])
+  const requests = useEventRequests(id)
+  const alerts = (requests.data?.summary?.over || 0)
   usePageTitle(event?.name)
 
   // "Stock Used": summed by the database over EVERY ledger line, so it is exact however large the event's history is
@@ -422,6 +432,37 @@ export default function EventDetail() {
         </div>
       </div>
 
+      <div role="tablist" aria-label="Event details view" className="flex gap-1 overflow-x-auto border-b border-slate-200">
+        {[['stock', 'Stock used'], ['requests', 'Requested vs Issued']].map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            id={`tab-${value}`}
+            aria-selected={tab === value}
+            aria-controls={`panel-${value}`}
+            onClick={() => {
+              setTab(value)
+              // remember the tab in the address, so Back from an item returns to it (no navigation, so no scroll jump)
+              const { pathname, search } = window.location
+              window.history.replaceState(window.history.state, '', `${pathname}${search}${value === 'requests' ? '#requests' : ''}`)
+            }}
+            className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium transition-colors ${
+              tab === value ? 'border-primary-600 text-primary-700' : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {label}
+            {value === 'requests' && alerts > 0 && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">{alerts} over</span>}
+          </button>
+        ))}
+      </div>
+
+      <div role="tabpanel" id="panel-requests" aria-labelledby="tab-requests" hidden={tab !== 'requests'}>
+        <EventRequestsCard key={event.id} event={event} requests={requests} />
+      </div>
+
+      <div role="tabpanel" id="panel-stock" aria-labelledby="tab-stock" hidden={tab !== 'stock'} className={tab === 'stock' ? 'space-y-6' : ''}>
+
       {/* Stock usage summary (the dashboard's event cards link straight here: /events/:id#stock-used) */}
       <div className="card scroll-mt-4" id={EVENT_STOCK_ANCHOR}>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
@@ -665,6 +706,7 @@ export default function EventDetail() {
             <Pagination page={currentLogPage} totalPages={logPages} onPageChange={changeLogPage} />
           </div>
         )}
+      </div>
       </div>
     </div>
   )

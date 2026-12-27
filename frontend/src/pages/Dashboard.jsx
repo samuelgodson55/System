@@ -22,6 +22,7 @@ import { usePermissions } from '../hooks/usePermissions'
 import { useSite } from '../context/SiteContext'
 import { Skeleton } from '../components/Skeleton'
 import SitesOverview from '../components/SitesOverview'
+import RequestAlerts from '../components/requests/RequestAlerts'
 import { dashboardEvents, eventStockPath, stockStamp } from '../utils/eventLinks'
 
 // rows visible per section on the dashboard
@@ -132,6 +133,8 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+
+      <RequestAlerts stamp={itemsStamp} />
 
       {/* Stats */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
