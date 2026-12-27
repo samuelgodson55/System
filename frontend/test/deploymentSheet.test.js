@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildDeployment, deploymentTable, rosterTable, gapsTable, nameLines, prettyDate, deploymentBlurb, NAME_LINES_MAX } from '../src/utils/deploymentSheet.js'
+import { breakdownRecords, eventDates, lastDayFor, buildDeploymentDays, buildDeployment, deploymentTable, rosterTable, gapsTable, nameLines, prettyDate, deploymentBlurb, NAME_LINES_MAX } from '../src/utils/deploymentSheet.js'
 
 // Real answers from the backend (see the note inside the file for how it was made)
 const F = JSON.parse(readFileSync(new URL('./fixtures/deploymentCalcs.json', import.meta.url), 'utf8'))
@@ -197,4 +197,34 @@ test('speed: building every view for the full building takes a few milliseconds'
     deploymentTable(m); rosterTable(m); gapsTable(m)
   }
   assert.ok((performance.now() - t) / 50 < 25)
+})
+
+test('multi-day events: one dated sheet per day with the same staffing', () => {
+  assert.deepEqual(eventDates('2026-12-26', '2026-12-27'), ['2026-12-26', '2026-12-27'])
+  assert.deepEqual(eventDates('2026-12-31', '2027-01-01'), ['2026-12-31', '2027-01-01'])
+  assert.deepEqual(eventDates('2026-12-26', ''), ['2026-12-26'])
+  assert.deepEqual(eventDates('', '2026-12-27'), [])
+  assert.equal(lastDayFor('2026-12-26', '2026-12-27'), '2026-12-27')
+  assert.equal(lastDayFor('2026-12-26', '2026-12-26'), '')
+  assert.equal(lastDayFor('2026-12-26', null, 3), '2026-12-28')
+  const days = buildDeploymentDays({ calc: F.screenshotPlain, plan: F.plan, event }, ['2026-12-26', '2026-12-27'])
+  assert.deepEqual(days.map((m) => m.date), ['26 Dec 2026', '27 Dec 2026'])
+  assert.deepEqual(days[0].totals, days[1].totals)
+  assert.equal(rosterTable(days[1], { dated: true }).records[0].Date, '27 Dec 2026')
+})
+
+test('names can be left out: same headcounts, no Names columns', () => {
+  const m = buildDeployment({ calc: F.screenshotAdjusted, plan: F.plan, event })
+  const full = deploymentTable(m)
+  const bare = deploymentTable(m, { names: 'none' })
+  assert.deepEqual(bare.headers, full.headers.slice(0, -m.shifts.length))
+  assert.deepEqual(bare.rows, full.rows.map((r) => r.slice(0, bare.headers.length)))
+  const records = breakdownRecords(m)
+  assert.equal(records.length, bare.rows.length)
+  assert.ok(!Object.keys(records[0]).some((k) => k.startsWith('Name')))
+})
+
+test('a very long booking does not fill Last day', () => {
+  assert.equal(lastDayFor('2026-01-01', '2026-12-31'), '')
+  assert.equal(lastDayFor('2026-12-01', '2026-12-31'), '2026-12-31')
 })

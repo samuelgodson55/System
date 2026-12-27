@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { inflateRawSync } from 'node:zlib'
 import { buildXlsx } from '../src/utils/xlsx.js'
-import { buildDeployment } from '../src/utils/deploymentSheet.js'
+import { buildDeployment, buildDeploymentDays } from '../src/utils/deploymentSheet.js'
 import { buildDeploymentWorkbook } from '../src/utils/deploymentWorkbook.js'
 
 const F = JSON.parse(readFileSync(new URL('./fixtures/deploymentCalcs.json', import.meta.url), 'utf8'))
@@ -95,4 +95,19 @@ test('hostile text is stored as text and escaped, never as markup or a formula',
   assert.ok(dep.includes('=1+1 &lt;b&gt;x&lt;/b&gt; &amp; &quot;q&quot;'))
   assert.ok(!dep.includes('<f>') && !dep.includes('<b>x'))
   assert.ok(dep.includes('t="inlineStr"'))
+})
+
+test('a two-day event gets a Deployment sheet per day and one dated roster', async () => {
+  const models = buildDeploymentDays({ calc: F.screenshotPlain, plan: F.plan, event }, ['2026-12-26', '2026-12-27'])
+  const files = await unzip(await buildDeploymentWorkbook(models))
+  assert.match(files['xl/workbook.xml'], /name="Deployment 26 Dec 2026"/)
+  assert.match(files['xl/workbook.xml'], /name="Deployment 27 Dec 2026"/)
+  assert.match(files['xl/workbook.xml'], /name="Roster"/)
+})
+
+test('without names there is no Roster sheet and no name lines', async () => {
+  const model = buildDeployment({ calc: F.screenshotPlain, plan: F.plan, event })
+  const files = await unzip(await buildDeploymentWorkbook(model, { includeNames: false }))
+  assert.ok(!files['xl/workbook.xml'].includes('name="Roster"'))
+  assert.ok(!files['xl/worksheets/sheet1.xml'].includes('____'))
 })
