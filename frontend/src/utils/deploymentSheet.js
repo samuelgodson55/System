@@ -27,6 +27,38 @@ export function prettyDate(v) {
   return month ? `${Number(m[3])} ${month} ${m[1]}` : s
 }
 
+export const MAX_EVENT_DAYS = 31
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}/
+const dayMs = (v) => (ISO_DAY.test(String(v ?? '')) ? Date.parse(`${String(v).slice(0, 10)}T00:00:00Z`) : NaN)
+
+/** Every date of an event, first to last ('YYYY-MM-DD'). One date if there is no later last day; [] without a first day. */
+export function eventDates(first, last) {
+  const a = dayMs(first)
+  if (Number.isNaN(a)) return []
+  const b = dayMs(last)
+  const n = Number.isNaN(b) || b < a ? 1 : Math.min(Math.round((b - a) / 86400000) + 1, MAX_EVENT_DAYS)
+  return Array.from({ length: n }, (_, i) => new Date(a + i * 86400000).toISOString().slice(0, 10))
+}
+
+/** The "Last day" to fill in for a picked event: '' for a one-day event. Recorded multi-day numbers win over the event's dates. */
+export function lastDayFor(start, end, recordedDays = 0) {
+  if (recordedDays > 1) {
+    const a = dayMs(start)
+    return Number.isNaN(a) ? '' : new Date(a + (recordedDays - 1) * 86400000).toISOString().slice(0, 10)
+  }
+  // a season or long booking is not one event to staff day after day: leave it empty, as before
+  if ((dayMs(end) - dayMs(start)) / 86400000 >= MAX_EVENT_DAYS) return ''
+  const days = eventDates(start, end)
+  return days.length > 1 ? days[days.length - 1] : ''
+}
+
+/** One model per day. Staffing is the same every day; the date (and so the name lines to fill in) is what differs. */
+export function buildDeploymentDays({ calc, plan, event = {} } = {}, dates = []) {
+  const list = dates.length ? dates : [event.date]
+  const models = list.map((date) => buildDeployment({ calc, plan, event: { ...event, date } }))
+  return models.every(Boolean) ? models : []
+}
+
 const plural = (n, one, many) => (n === 1 ? one : many)
 const whole = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0)
 const clean = (v) => String(v ?? '').replace(/\s+/g, ' ').trim()
@@ -162,19 +194,21 @@ const typeLabel = (p) => ({ area: 'Area cleaning', restroom: 'Restroom attendant
 
 /**
  * The printable sheet: a zone heading with its subtotal, a row per duty post, the zone manager, then the totals.
- *   names   'lines' puts "1. ____" lines in the Names columns (print and write); 'blank' leaves them empty (type into them)
+ *   names   'lines' puts "1. ____" lines in the Names columns (print and write); 'blank' leaves them empty (type into them);
+ *           'none' leaves the Names columns out altogether (headcounts only)
  * Returns { headers, rows, rowKinds, highlights } in the shape exportToPDF / the workbook writer take.
  */
 export function deploymentTable(model, { names = 'lines' } = {}) {
   const n = model.shifts.length
   const shiftCols = model.shifts.map((s) => s.name)
-  const headers = ['Zone / duty post', 'Where', 'Type', ...shiftCols, 'M', 'F', ...model.shifts.map((s) => (n > 1 ? `Names (${s.name})` : 'Names'))]
+  const nameHeaders = names === 'none' ? [] : model.shifts.map((s) => (n > 1 ? `Names (${s.name})` : 'Names'))
+  const headers = ['Zone / duty post', 'Where', 'Type', ...shiftCols, 'M', 'F', ...nameHeaders]
   const blank = (k) => Array.from({ length: k }, () => '')
   const nameCells = (counts) => counts.map((c) => (names === 'lines' ? nameLines(c) : ''))
   const rows = []
   const rowKinds = []
   const rowTones = []
-  const push = (cells, kind, tone = null) => { rows.push(cells); rowKinds.push(kind); rowTones.push(tone) }
+  const push = (cells, kind, tone = null) => { rows.push(cells.slice(0, headers.length)); rowKinds.push(kind); rowTones.push(tone) }
 
   for (const z of zoneOrder(model)) {
     const male = sum(z.posts.map((p) => p.male))
@@ -203,8 +237,15 @@ export function deploymentTable(model, { names = 'lines' } = {}) {
   return { headers, rows, rowKinds, highlights }
 }
 
+/** The headcounts alone, as records for CSV: the printable sheet without its Names columns. */
+export function breakdownRecords(model, { dated = false } = {}) {
+  const t = deploymentTable(model, { names: 'none' })
+  const keys = t.headers.map((h, i) => (t.headers.indexOf(h) === i ? h : `${h} (${i})`)) // two shifts may share a name
+  return t.rows.map((r) => ({ ...(dated ? { Date: model.date } : {}), ...Object.fromEntries(keys.map((k, i) => [k, r[i]])) }))
+}
+
 /** One row per person per shift with a blank Name: for rostering, filtering and importing (Excel roster sheet, CSV). */
-export function rosterTable(model) {
+export function rosterTable(model, { dated = false } = {}) {
   const records = []
   const role = (p, i) => {
     if (p.kind === 'restroom') return i < p.male ? 'Restroom attendant (M)' : 'Restroom attendant (F)'
@@ -214,7 +255,7 @@ export function rosterTable(model) {
     return 'Cleaner'
   }
   const add = (zone, post, where, r, shift, slot) =>
-    records.push({ Zone: zone, 'Duty post': post, 'Location in use': where, Role: r, Shift: shift.name, 'Shift hours': `${shift.start}–${shift.end}`, Slot: slot, Name: '' })
+    records.push({ ...(dated ? { Date: model.date } : {}), Zone: zone, 'Duty post': post, 'Location in use': where, Role: r, Shift: shift.name, 'Shift hours': `${shift.start}–${shift.end}`, Slot: slot, Name: '' })
   model.shifts.forEach((shift, si) => {
     for (const z of zoneOrder(model)) {
       for (const p of z.posts) {
@@ -224,7 +265,7 @@ export function rosterTable(model) {
       if (mgr) for (let i = 0; i < mgr.count; i++) add(z.name, 'Zone manager', '', 'Zone manager', shift, i + 1)
     }
   })
-  const headers = Object.keys(records[0] || { Zone: 1, 'Duty post': 1, 'Location in use': 1, Role: 1, Shift: 1, 'Shift hours': 1, Slot: 1, Name: 1 })
+  const headers = Object.keys(records[0] || { ...(dated ? { Date: 1 } : {}), Zone: 1, 'Duty post': 1, 'Location in use': 1, Role: 1, Shift: 1, 'Shift hours': 1, Slot: 1, Name: 1 })
   return { headers, records, rows: records.map((r) => headers.map((h) => r[h])) }
 }
 

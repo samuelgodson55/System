@@ -16,13 +16,20 @@ import { deploymentTable, gapsTable, rosterTable } from './deploymentSheet.js'
 const asCell = (v) => (v === '' || v === undefined ? null : v) // an empty box is an empty cell, numbers stay numbers
 
 /** The Excel workbook for a model: see the file comment for the sheets. Exported so tests can build one. */
-export async function buildDeploymentWorkbook(model, { company = '', site = '', now = new Date() } = {}) {
-  const printed = deploymentTable(model, { names: 'lines' })
-  const roster = rosterTable(model)
+/** `input` is one model, or one per day of a multi-day event. */
+export async function buildDeploymentWorkbook(input, { company = '', site = '', now = new Date(), includeNames = true } = {}) {
+  const models = Array.isArray(input) ? input : [input]
+  const model = models[0] // staffing, gaps and notes are the same for every day
+  const many = models.length > 1
+  const dates = many ? `${model.date} to ${models[models.length - 1].date}` : model.date
+  const printed = deploymentTable(model, { names: includeNames ? 'lines' : 'none' })
+  const rosters = models.map((m) => rosterTable(m, { dated: many }))
+  const roster = { headers: rosters[0].headers, rows: rosters.flatMap((r) => r.rows) }
   const gaps = gapsTable(model)
   const n = model.shifts.length
-  const title = model.date ? `${model.title} (${model.date})` : model.title
-  const print = { header: title, footer: [company, site].filter(Boolean).join(' · ') }
+  const title = dates ? `${model.title} (${dates})` : model.title
+  const footer = [company, site].filter(Boolean).join(' · ')
+  const print = { header: title, footer }
 
   // numbers stay numbers (so a column can be summed): the headcount columns are everything between Type and Names
   const countCols = new Set(Array.from({ length: n + 2 }, (_, i) => 3 + i))
@@ -36,8 +43,12 @@ export async function buildDeploymentWorkbook(model, { company = '', site = '', 
   const rosterRows = [{ style: 'header', cells: roster.headers }, ...roster.rows.map((r) => ({ style: 'body', cells: r.map(asCell) }))]
 
   const sheets = [
-    { name: 'Deployment', rows: deploymentRows, freezeHeader: true, columns: [38, 34, 20, ...Array(n).fill(9), 6, 6, ...Array(n).fill(26)], print },
-    { name: 'Roster', rows: rosterRows, freezeHeader: true, autoFilter: roster.rows.length > 0, columns: [38, 46, 30, 26, 10, 14, 7, 30], print },
+    ...models.map((m) => ({
+      name: many ? `Deployment ${m.date}` : 'Deployment', rows: deploymentRows, freezeHeader: true,
+      columns: [38, 34, 20, ...Array(n).fill(9), 6, 6, ...(includeNames ? Array(n).fill(26) : [])],
+      print: many ? { header: `${m.title} (${m.date})`, footer } : print,
+    })),
+    ...(includeNames ? [{ name: 'Roster', rows: rosterRows, freezeHeader: true, autoFilter: roster.rows.length > 0, columns: [...(many ? [13] : []), 38, 46, 30, 26, 10, 14, 7, 30], print }] : []),
   ]
 
   if (gaps.sections.length) {
@@ -53,19 +64,20 @@ export async function buildDeploymentWorkbook(model, { company = '', site = '', 
   if (company) pair('Company', company)
   if (site) pair('Site', site)
   if (model.eventName) pair('Event', model.eventName)
-  if (model.date) pair('Event date', model.date)
+  if (dates) pair(many ? 'Event dates' : 'Event date', dates)
   if (model.venue) pair('Venue', model.venue)
   pair('Export generated', format(now, 'PPpp'))
   const filterText = (model.filters || []).filter(Boolean).join('  |  ')
   if (filterText) pair('Notes', filterText)
-  const overview = (model.summary || []).filter((x) => x && x.label != null && x.value != null && String(x.value) !== '')
+  // the overview's own date line is for one day; over several days "Event dates" above says it
+  const overview = (model.summary || []).filter((x) => !(many && String(x?.label).startsWith('Event date'))).filter((x) => x && x.label != null && x.value != null && String(x.value) !== '')
   if (overview.length) {
     info.push({ cells: [] }, { style: 'label', cells: ['Overview'] })
     overview.forEach((s) => pair(s.label, s.value))
   }
   info.push({ cells: [] }, { style: 'label', cells: ['How to use this file'] })
-  pair('Deployment', 'Print it and write names beside each post. Each duty post shows the locations in use that it covers; M and F are restroom attendants.')
-  pair('Roster', 'One row per person per shift. Type names into the Name column; filter by zone, shift or role.')
+  pair('Deployment', `${includeNames ? 'Print it and write names beside each post. ' : ''}Each duty post shows the locations in use that it covers; M and F are restroom attendants.`)
+  if (includeNames) pair('Roster', 'One row per person per shift. Type names into the Name column; filter by zone, shift or role.')
   const used = new Set((printed.highlights?.legend || []).map((l) => l.tone))
   for (const l of printed.highlights?.legend || []) info.push({ cells: [{ v: TONES[l.tone].name, style: l.tone }, { v: l.label, style: 'value' }] })
   if (!used.size) pair('Colours', 'None used: every row is a duty post from the cleaning plan.')

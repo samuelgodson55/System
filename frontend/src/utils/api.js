@@ -167,6 +167,8 @@ export const api = {
   deleteSite: (id) => request(`/sites/${id}`, { method: 'DELETE' }),
 
   getBranding: () => request('/settings/branding'),
+  getReminderSettings: () => request('/settings/reminders'),
+  updateReminderSettings: (data) => request('/settings/reminders', { method: 'PUT', body: JSON.stringify(data) }),
   updateBranding: (data) =>
     request('/settings/branding', { method: 'PUT', body: JSON.stringify(data) }),
 
@@ -269,11 +271,13 @@ export const api = {
 
   getTransactions: (params = {}) => request(`/transactions${qs(params)}`),
   getOutstanding: (itemId, params = {}) => request(`/transactions/outstanding/${itemId}${qs(params)}`),
+  // Return-date reminders
+  getDue: (today) => request(`/transactions/due${qs({ today })}`),
+  setDueDate: (ids, dueDate) => request('/transactions/due', { method: 'PATCH', body: JSON.stringify({ ids, dueDate }) }),
   // Everything that is out, across all items (Return Stock overview)
   getOutstandingOverview: (params = {}) => request(`/transactions/outstanding${qs(params)}`),
   // Book back everything one person has out for the listed items (all-or-nothing)
-  returnBatch: (data) =>
-    request('/transactions/return-batch', { method: 'POST', body: JSON.stringify(data) }),
+  returnBatch: (data) => stockSave('/transactions/return-batch', data),
   getDailyIssues: (date, tz) => {
     const q = new URLSearchParams({ date, tz }).toString()
     return request(`/transactions/daily?${q}`)

@@ -10,6 +10,7 @@ import { formatDate } from '../utils/format'
 import DateInput from '../components/DateInput'
 import EventLocations from '../components/planner/EventLocations'
 import CleaningDeployment from '../components/planner/CleaningDeployment'
+import { lastDayFor } from '../utils/deploymentSheet'
 import CleaningPlanEditor from '../components/planner/CleaningPlanEditor'
 import RecordNumbers from '../components/planner/RecordNumbers'
 import { useConfirm } from '../components/ConfirmProvider'
@@ -567,7 +568,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
       requested: [],
 
       date: ev.startDate ? String(ev.startDate).slice(0, 10) : '',
-      endDate: rec?.phases?.event?.days > 1 && ev.startDate ? addDays(String(ev.startDate).slice(0, 10), rec.phases.event.days - 1) : '',
+      endDate: lastDayFor(ev.startDate, ev.endDate, rec?.phases?.event?.days),
       attendance: actuals[id]?.attendance != null ? String(actuals[id].attendance) : form.attendance,
       // event-day times recorded for this event (Record event numbers) fill From / To
       ...(rec?.phases?.event ? { startTime: rec.phases.event.startTime || '', endTime: rec.phases.event.endTime || '' } : {}),
@@ -821,7 +822,7 @@ function PlanTab({ events, actuals, onGoRecord }) {
                     adj={adj} onAdj={setAdj} onAddLocations={addAreas}
                     onDismissRequested={(name) => set({ requested: form.requested.filter((x) => x !== name) })}
                     onSavePlan={savePlan} saveState={saveState} canLink={!!form.eventId}
-                    plan={plan} event={{ name: form.name, date: form.date, venue: form.venue, startTime: form.startTime, endTime: form.endTime, attendance: toCount(form.attendance) }}
+                    plan={plan} event={{ name: form.name, date: form.date, endDate: form.endDate, venue: form.venue, startTime: form.startTime, endTime: form.endTime, attendance: toCount(form.attendance) }}
                     onLogChanged={() => setCalcNonce((n) => n + 1)}
                   />
                 </div>

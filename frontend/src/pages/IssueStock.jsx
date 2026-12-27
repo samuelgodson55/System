@@ -22,6 +22,8 @@ import Select from '../components/Select'
 import Field from '../components/Field'
 import EventPeriodField from '../components/EventPeriodField'
 import BackdateField from '../components/BackdateField'
+import DueDateField from '../components/DueDateField'
+import { BAD_DUE_DATE, hasBadDueDate } from '../utils/due'
 import { occurredFields, momentError, describeMoment } from '../utils/occurredAt'
 import { useFormErrors } from '../hooks/useFormErrors'
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges'
@@ -40,6 +42,7 @@ const emptyForm = {
   recipient: '',
   department: '',
   notes: '',
+  dueDate: '', // optional "return by" date
 }
 
 /** Complete sets that must be opened to take these pieces (mirrors the server rule). */
@@ -96,6 +99,7 @@ function SingleIssue() {
 
   selectedRef.current = selectedItem
   const isKit = hasComponents(selectedItem)
+  const canHaveDue = !!selectedItem && selectedItem.itemType !== 'consumable'
   // Always read the live record so stock counts stay current after each issue
   const liveItem = selectedItem ? items.find((i) => i.id === selectedItem.id) || selectedItem : null
 
@@ -194,6 +198,7 @@ function SingleIssue() {
     source: form.source,
     eventId: form.source === 'event' ? form.eventId : undefined,
     notes: form.notes,
+    dueDate: (canHaveDue && form.dueDate) || undefined, // consumables never carry one
     ...occurredFields(when),
   }
 
@@ -318,6 +323,7 @@ function SingleIssue() {
     if (!selectedItem || submitting) return
     if (liveItem?.issueHeld) return setError('This item is on hold and can’t be issued.')
     if (momentError(when)) return setError(momentError(when))
+    if (canHaveDue && hasBadDueDate(form.dueDate, 'issue')) return setError(BAD_DUE_DATE)
     const problems = validate()
     if (Object.keys(problems).length) return fail(problems)
     clear()
@@ -359,7 +365,7 @@ function SingleIssue() {
                 {payload.occurredAt && <> – recorded as {describeMoment(when)}</>}
               </>
             ),
-            ids: sent.item.itemType === 'kit' ? null : saved?.ids,
+            ids: saved?.ids,
             predictions: [{ itemId: sent.item.id, type: 'issue', quantity: baseQty }],
             undoneMessage: `Undone – ${label} is back in stock.`,
           })
@@ -804,6 +810,10 @@ function SingleIssue() {
               onChange={(v) => setForm((f) => ({ ...f, eventPhase: v }))}
               event={activeEvents.find((e) => e.id === form.eventId)}
             />
+          )}
+
+          {canHaveDue && (
+            <DueDateField scope="issue" value={form.dueDate} from={when?.date} onChange={(v) => setForm((f) => ({ ...f, dueDate: v }))} />
           )}
 
           <BackdateField value={when} onChange={setWhen} />

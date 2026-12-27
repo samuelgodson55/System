@@ -16,43 +16,54 @@ import { format } from 'date-fns'
 import { downloadBlob, exportToCSV, exportToPDF, safeFileName } from './export'
 import { getBrandingSnapshot } from './branding'
 import { buildDeploymentWorkbook } from './deploymentWorkbook'
-import { buildDeployment, deploymentTable, rosterTable } from './deploymentSheet'
+import { breakdownRecords, buildDeploymentDays, eventDates, deploymentTable, rosterTable } from './deploymentSheet'
 
 const FAILED = 'The file could not be created. Please try another file type.'
 /**
  * Writes the chosen file type. Resolves true when the download has started, or a sentence to show (an export dialog keeps
  * itself open and shows a returned sentence). `fmt` is 'xlsx' | 'csv' | 'pdf', as the Export dialog sends it.
  */
-export async function exportDeployment(fmt, { calc, plan, event }) {
-  let model
+export async function exportDeployment(fmt, { calc, plan, event, dates = [], includeNames = true }) {
+  let models
   try {
-    model = buildDeployment({ calc, plan, event })
+    models = buildDeploymentDays({ calc, plan, event }, dates)
   } catch (e) {
     console.error('Deployment sheet failed', e)
     return FAILED
   }
+  const model = models[0]
   if (!model) return 'There is nothing to export yet: tick at least one location that has duty posts.'
 
-  const title = model.date ? `${model.title} (${model.date})` : model.title
+  const many = models.length > 1
+  const titleOf = (m) => (m.date ? `${m.title} (${m.date})` : m.title)
+  const title = many ? `${model.title} (${model.date} to ${models[models.length - 1].date})` : titleOf(model)
+  // one day of a longer event says which day in its file name, so two downloads are never confused
+  const oneOfSeveral = !many && eventDates(event.date, event.endDate).length > 1
+  const fileBase = oneOfSeveral ? `${model.fileBase}_${model.date.replace(/ /g, '-')}` : model.fileBase
   try {
     if (fmt === 'csv') {
-      const { records } = rosterTable(model)
-      exportToCSV(records, model.fileBase, { title, summary: model.summary, filters: model.filters })
+      const records = models.flatMap((m) => (includeNames ? rosterTable(m, { dated: many }).records : breakdownRecords(m, { dated: many })))
+      exportToCSV(records, fileBase, { title, summary: model.summary, filters: model.filters })
       return true
     }
     if (fmt === 'pdf') {
-      const t = deploymentTable(model, { names: 'lines' })
-      const ok = await exportToPDF(title, t.headers, t.rows, model.fileBase, {
-        summary: model.summary, filters: model.filters,
-        rowKinds: t.rowKinds.map((k) => (k === 'group' ? 'group' : null)), // posts read as normal text; zones and totals stand out
-        highlights: t.highlights || undefined,
+      // one section per day, each starting on a new page
+      const sections = models.map((m) => {
+        const t = deploymentTable(m, { names: includeNames ? 'lines' : 'none' })
+        return {
+          title: titleOf(m), headers: t.headers, rows: t.rows, summary: m.summary, filters: m.filters,
+          rowKinds: t.rowKinds.map((k) => (k === 'group' ? 'group' : null)), // posts read as normal text; zones and totals stand out
+          highlights: t.highlights || undefined,
+        }
       })
+      const [first] = sections
+      const ok = await exportToPDF(first.title, first.headers, first.rows, fileBase, { ...first, sections })
       return ok ? true : FAILED
     }
     if (fmt === 'xlsx') {
       const { companyName, siteLocation } = getBrandingSnapshot()
-      const blob = await buildDeploymentWorkbook(model, { company: companyName, site: siteLocation })
-      downloadBlob(blob, `${safeFileName(model.fileBase)}_${format(new Date(), 'yyyy-MM-dd')}.xlsx`)
+      const blob = await buildDeploymentWorkbook(models, { company: companyName, site: siteLocation, includeNames })
+      downloadBlob(blob, `${safeFileName(fileBase)}_${format(new Date(), 'yyyy-MM-dd')}.xlsx`)
       return true
     }
     return 'That file type is not available here.'

@@ -64,7 +64,7 @@ export const TOUR_STEPS = [
     points: [
       'Receive Stock: record what arrives from a vendor or head office.',
       'Issue Stock: choose who or which department takes it. The Bulk tab handles many items at once.',
-      'Return Stock: "Everything out" lists what is still outstanding, with a Return button on each line.',
+      'Return Stock: "Everything out" lists what is still outstanding, so you can tick several items from one person and return them together.',
     ],
     to: '/issue',
     toLabel: 'Issue Stock',

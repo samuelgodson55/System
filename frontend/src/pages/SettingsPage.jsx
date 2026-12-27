@@ -1,7 +1,53 @@
-import { useState } from 'react'
+import { api } from '../utils/api'
+import { toast } from '../utils/toast'
+import { DUE_CHANGED } from '../utils/due'
+import { useState, useEffect } from 'react'
 import { Building2, MapPin, CheckCircle2 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useBranding } from '../context/BrandingContext'
+
+function ReminderSettings() {
+  const [days, setDays] = useState('')
+  const [saved, setSaved] = useState(null) // null until loaded, so a default can never overwrite the real figure
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    api.getReminderSettings()
+      .then((r) => { setSaved(String(r.dueSoonDays)); setDays(String(r.dueSoonDays)) })
+      .catch(() => setFailed(true))
+  }, [])
+
+  const save = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const r = await api.updateReminderSettings({ dueSoonDays: days })
+      setSaved(String(r.dueSoonDays))
+      setDays(String(r.dueSoonDays))
+      window.dispatchEvent(new Event(DUE_CHANGED))
+      toast.success('Reminder setting saved.')
+    } catch (err) {
+      toast.error(err.message || 'Could not save the reminder setting')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="card mt-6 space-y-3 p-5">
+      <label htmlFor="due-soon-days" className="block text-sm font-medium text-slate-700">Days before the return date that count as “due soon”</label>
+      <input id="due-soon-days" type="number" inputMode="numeric" min="0" max="90" step="1" required className="input"
+        value={days} disabled={saved === null} onChange={(e) => setDays(e.target.value)} />
+      <p className="text-xs text-slate-500">
+        {failed ? 'Could not load this setting. Reload the page to try again.' : '0 means only on the day itself. Applies to all sites.'}
+      </p>
+      <div className="flex justify-end">
+        <button type="submit" className="btn-primary" disabled={busy || saved === null || days === saved || days === ''}>{busy ? 'Saving…' : 'Save reminder setting'}</button>
+      </div>
+    </form>
+  )
+}
 
 export default function SettingsPage() {
   const { user } = useAuth()
@@ -91,6 +137,7 @@ export default function SettingsPage() {
           </button>
         </div>
       </form>
+      <ReminderSettings />
     </div>
   )
 }

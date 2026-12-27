@@ -402,93 +402,103 @@ export async function exportToPDF(title, headers, rows, filename, options = {}) 
     const { companyName, siteLocation: activeSite } = getBrandingSnapshot()
     const siteLocation = options.site || activeSite
 
-    let y = margin
-    if (companyName) {
-      doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(30, 41, 59)
-      doc.text(pdfText(companyName), margin, y + 10)
-      y += 18
-    }
-    if (siteLocation) {
-      doc.setFont('helvetica', 'normal').setFontSize(10).setTextColor(100, 116, 139)
-      doc.text(pdfText(siteLocation), margin, y + 10)
-      y += 14
-    }
-    if (companyName || siteLocation) {
-      doc.setDrawColor(226, 232, 240).setLineWidth(1).line(margin, y + 6, pageW - margin, y + 6)
-      y += 20
-    }
-    doc.setFont('helvetica', 'bold').setFontSize(16).setTextColor(30, 41, 59)
-    doc.text(pdfText(title), margin, y + 12)
-    y += 22
-    doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(100, 116, 139)
-    doc.text(`Generated on ${format(new Date(), 'PPpp')}`, margin, y + 8)
-    y += 12
-    if (fromDate || toDate) {
-      doc.text(`Date range: ${fromDate || '...'} to ${toDate || '...'}`, margin, y + 8)
+    // each section is a titled table of its own; with no `sections` the report is the one passed in
+    const sections = options.sections?.length ? options.sections : [{ title, headers, rows, summary, filters, rowKinds, highlights }]
+    const firstPage = [] // the page each section starts on, for the footer
+    const drawSection = ({ title, headers, rows, summary, filters, rowKinds, highlights }) => {
+      let y = margin
+      if (companyName) {
+        doc.setFont('helvetica', 'bold').setFontSize(14).setTextColor(30, 41, 59)
+        doc.text(pdfText(companyName), margin, y + 10)
+        y += 18
+      }
+      if (siteLocation) {
+        doc.setFont('helvetica', 'normal').setFontSize(10).setTextColor(100, 116, 139)
+        doc.text(pdfText(siteLocation), margin, y + 10)
+        y += 14
+      }
+      if (companyName || siteLocation) {
+        doc.setDrawColor(226, 232, 240).setLineWidth(1).line(margin, y + 6, pageW - margin, y + 6)
+        y += 20
+      }
+      doc.setFont('helvetica', 'bold').setFontSize(16).setTextColor(30, 41, 59)
+      doc.text(pdfText(title), margin, y + 12)
+      y += 22
+      doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(100, 116, 139)
+      doc.text(`Generated on ${format(new Date(), 'PPpp')}`, margin, y + 8)
       y += 12
-    }
-    const filterText = describeFilterList(filters)
-    if (filterText) {
-      const lines = doc.splitTextToSize(`Filters: ${pdfText(filterText)}`, pageW - margin * 2)
-      doc.text(lines, margin, y + 8)
-      y += 12 * lines.length
-    }
-    y = drawOverview(doc, cleanSummary(summary), { x: margin, y: y + 6, width: pageW - margin * 2 })
+      if (fromDate || toDate) {
+        doc.text(`Date range: ${fromDate || '...'} to ${toDate || '...'}`, margin, y + 8)
+        y += 12
+      }
+      const filterText = describeFilterList(filters)
+      if (filterText) {
+        const lines = doc.splitTextToSize(`Filters: ${pdfText(filterText)}`, pageW - margin * 2)
+        doc.text(lines, margin, y + 8)
+        y += 12 * lines.length
+      }
+      y = drawOverview(doc, cleanSummary(summary), { x: margin, y: y + 6, width: pageW - margin * 2 })
 
-    if (highlights?.legend?.length) y = drawLegend(doc, highlights.legend, { x: margin, y: y + 2, width: pageW - margin * 2 })
+      if (highlights?.legend?.length) y = drawLegend(doc, highlights.legend, { x: margin, y: y + 2, width: pageW - margin * 2 })
 
-    const head = headers.map(pdfText)
-    const body = rows.map((r) => head.map((_, c) => pdfCell(r[c])))
-    const pad = 4
-    // try 8.5pt, then step the font down until every column's minimum width fits the page
-    const measured = measureColumns(doc, head, body)
-    let fontSize = 8.5
-    let widths = null
-    for (; fontSize >= 5.5; fontSize -= 0.5) {
-      widths = fitColumns(measured, fontSize, pageW - margin * 2, pad)
-      if (widths) break
-    }
-    if (!widths) {
-      fontSize = 5.5
-      const each = (pageW - margin * 2) / head.length
-      widths = head.map(() => each)
-    }
-    const columnStyles = Object.fromEntries(widths.map((w, i) => [i, { cellWidth: w }]))
+      const head = headers.map(pdfText)
+      const body = rows.map((r) => head.map((_, c) => pdfCell(r[c])))
+      const pad = 4
+      // try 8.5pt, then step the font down until every column's minimum width fits the page
+      const measured = measureColumns(doc, head, body)
+      let fontSize = 8.5
+      let widths = null
+      for (; fontSize >= 5.5; fontSize -= 0.5) {
+        widths = fitColumns(measured, fontSize, pageW - margin * 2, pad)
+        if (widths) break
+      }
+      if (!widths) {
+        fontSize = 5.5
+        const each = (pageW - margin * 2) / head.length
+        widths = head.map(() => each)
+      }
+      const columnStyles = Object.fromEntries(widths.map((w, i) => [i, { cellWidth: w }]))
 
-    autoTable(doc, {
-      startY: y + 10,
-      head: [head],
-      body,
-      margin: { left: margin, right: margin, bottom: margin + 10 },
-      tableWidth: pageW - margin * 2,
-      columnStyles,
-      styles: { font: 'helvetica', fontSize, cellPadding: pad, valign: 'top', overflow: 'linebreak', lineColor: [221, 221, 221], lineWidth: 0.5, textColor: [30, 41, 59] },
-      headStyles: { fillColor: [241, 245, 249], textColor: [30, 41, 59], fontStyle: 'bold', valign: 'middle' },
-      showHead: 'everyPage', // header row repeats on every page
-      rowPageBreak: 'avoid',
-      // kits (group rows) stand out; the pieces under them read as secondary
-      didParseCell: (d) => {
-        if (d.section !== 'body') return
-        const kind = rowKinds?.[d.row.index]
-        if (kind === 'group') {
-          d.cell.styles.fontStyle = 'bold'
-          d.cell.styles.fillColor = [248, 250, 252]
-        } else if (kind === 'child') {
-          d.cell.styles.textColor = [71, 85, 105]
-        }
-        // highlights: a whole row, then single cells on top (a cell colour wins over the row colour)
-        const rowTone = highlights?.rows?.[d.row.index]
-        if (isTone(rowTone)) {
-          d.cell.styles.fillColor = TONES[rowTone].pdfFill
-          d.cell.styles.textColor = TONES[rowTone].pdfText
-        }
-        const cellTone = highlights?.cells?.[d.row.index]?.[d.column.index]
-        if (isTone(cellTone)) {
-          d.cell.styles.fillColor = TONES[cellTone].pdfFill
-          d.cell.styles.textColor = TONES[cellTone].pdfText
-          d.cell.styles.fontStyle = 'bold'
-        }
-      },
+      autoTable(doc, {
+        startY: y + 10,
+        head: [head],
+        body,
+        margin: { left: margin, right: margin, bottom: margin + 10 },
+        tableWidth: pageW - margin * 2,
+        columnStyles,
+        styles: { font: 'helvetica', fontSize, cellPadding: pad, valign: 'top', overflow: 'linebreak', lineColor: [221, 221, 221], lineWidth: 0.5, textColor: [30, 41, 59] },
+        headStyles: { fillColor: [241, 245, 249], textColor: [30, 41, 59], fontStyle: 'bold', valign: 'middle' },
+        showHead: 'everyPage', // header row repeats on every page
+        rowPageBreak: 'avoid',
+        // kits (group rows) stand out; the pieces under them read as secondary
+        didParseCell: (d) => {
+          if (d.section !== 'body') return
+          const kind = rowKinds?.[d.row.index]
+          if (kind === 'group') {
+            d.cell.styles.fontStyle = 'bold'
+            d.cell.styles.fillColor = [248, 250, 252]
+          } else if (kind === 'child') {
+            d.cell.styles.textColor = [71, 85, 105]
+          }
+          // highlights: a whole row, then single cells on top (a cell colour wins over the row colour)
+          const rowTone = highlights?.rows?.[d.row.index]
+          if (isTone(rowTone)) {
+            d.cell.styles.fillColor = TONES[rowTone].pdfFill
+            d.cell.styles.textColor = TONES[rowTone].pdfText
+          }
+          const cellTone = highlights?.cells?.[d.row.index]?.[d.column.index]
+          if (isTone(cellTone)) {
+            d.cell.styles.fillColor = TONES[cellTone].pdfFill
+            d.cell.styles.textColor = TONES[cellTone].pdfText
+            d.cell.styles.fontStyle = 'bold'
+          }
+        },
+      })
+    }
+    sections.forEach((section, i) => {
+      if (i) doc.addPage()
+      firstPage.push(doc.getNumberOfPages())
+      drawSection(section)
     })
 
     const pages = doc.getNumberOfPages()
@@ -496,7 +506,8 @@ export async function exportToPDF(title, headers, rows, filename, options = {}) 
       doc.setPage(i)
       doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor(100, 116, 139)
       doc.text(`Page ${i} of ${pages}`, pageW - margin, pageH - 20, { align: 'right' })
-      doc.text(pdfText([companyName, title].filter(Boolean).join('  -  ')).slice(0, 110), margin, pageH - 20)
+      const pageTitle = sections[firstPage.filter((p) => p <= i).length - 1].title
+      doc.text(pdfText([companyName, pageTitle].filter(Boolean).join('  -  ')).slice(0, 110), margin, pageH - 20)
     }
 
     const rangeSuffix = fromDate || toDate ? `_${fromDate || 'start'}_${toDate || 'end'}` : `_${format(new Date(), 'yyyy-MM-dd')}`

@@ -6,15 +6,16 @@ import { useInventory } from '../context/InventoryContext'
 import Modal from '../components/Modal'
 import KitReturnForm from '../components/returns/KitReturnForm'
 import SimpleReturnForm from '../components/returns/SimpleReturnForm'
-import ReturnAllModal from '../components/returns/ReturnAllModal'
 import OutstandingOverview from '../components/returns/OutstandingOverview'
 import ReturnByItem from '../components/returns/ReturnByItem'
+import DueList from '../components/returns/DueList'
 import { hasComponents } from '../utils/kits'
 import { plural } from '../utils/returns'
 
 const TABS = [
   { id: 'out', label: 'Everything out' },
   { id: 'item', label: 'Find by item' },
+  { id: 'due', label: 'Due dates' },
 ]
 
 function SuccessBanner({ success, onDismiss, onIssueInstead }) {
@@ -54,23 +55,7 @@ function SuccessBanner({ success, onDismiss, onIssueInstead }) {
             {s.consumable && ' — added back to stock'}.
           </p>
         )}
-        {s.kind === 'batch' && (
-          <>
-            <p>
-              <strong>{s.recipient}</strong> returned {plural(s.returned.length, 'item', 'items')}:{' '}
-              {s.returned.map((r) => r.itemName).join(', ')}.
-            </p>
-            {s.returned.some((r) => r.missing?.length) && (
-              <p className="mt-1 text-xs">
-                Incomplete kits:{' '}
-                {s.returned.filter((r) => r.missing?.length).map((r) => `${r.itemName} (missing ${r.missing.join(', ')})`).join('; ')}
-              </p>
-            )}
-            {s.skipped.length > 0 && (
-              <p className="mt-1 text-xs">Already returned: {s.skipped.map((r) => r.itemName).join(', ')}.</p>
-            )}
-          </>
-        )}
+        {s.kind === 'consumables' && <p>Consumables from <strong>{s.recipient}</strong> are back in stock.</p>}
         {s.exchange && (
           <button type="button" onClick={() => onIssueInstead(s.exchange)}
             className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-sky-800 ring-1 ring-sky-200 hover:bg-sky-100">
@@ -93,7 +78,6 @@ export default function ReturnStock() {
   const tab = TABS.some((t) => t.id === urlState.tab) ? urlState.tab : 'out'
   const setTab = (id) => setUrl({ tab: id })
   const [active, setActive] = useState(null) // { item, balance }
-  const [bulk, setBulk] = useState(null) // a person's group (return everything)
   const [success, setSuccess] = useState(null)
   const [notice, setNotice] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
@@ -124,7 +108,13 @@ export default function ReturnStock() {
     // the "issue something else" shortcut after a consumable comes back
     setSuccess(banner.kind === 'simple' && !banner.exchange ? null : banner)
     setActive(null)
-    setBulk(null)
+    reload()
+  }
+
+  // after a checklist return (or its Undo); the notice with "Undo" already confirms it
+  const returned = (r) => {
+    setNotice('')
+    setSuccess(r?.consumable ? { kind: 'consumables', recipient: r.recipient, exchange: r } : null)
     reload()
   }
 
@@ -140,8 +130,7 @@ export default function ReturnStock() {
       <div>
         <h1 className="page-title">Return Stock</h1>
         <p className="page-subtitle">
-          See everything that is out and return it in one tap. Reusable items, tool kits and
-          unused consumables can all come back.
+          Tick what is coming back and return it all at once. Tap an item’s name to open its page.
         </p>
       </div>
 
@@ -167,7 +156,9 @@ export default function ReturnStock() {
       </div>
 
       {tab === 'out' ? (
-        <OutstandingOverview onReturn={openLine} onReturnAll={setBulk} refreshKey={refreshKey} />
+        <OutstandingOverview onReturn={openLine} onReturned={returned} refreshKey={refreshKey} />
+      ) : tab === 'due' ? (
+        <DueList onReturn={openLine} refreshKey={refreshKey} />
       ) : (
         <ReturnByItem onReturn={openBalance} refreshKey={refreshKey} />
       )}
@@ -205,14 +196,6 @@ export default function ReturnStock() {
           />
         )}
       </Modal>
-
-      <ReturnAllModal
-        group={bulk}
-        onClose={() => setBulk(null)}
-        onDone={(res, g) =>
-          finish({ kind: 'batch', recipient: g.label, returned: res.returned, skipped: res.skipped })
-        }
-      />
     </div>
   )
 }

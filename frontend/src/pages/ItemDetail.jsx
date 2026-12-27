@@ -109,6 +109,16 @@ export default function ItemDetail() {
   const [historyPage, setHistoryPage] = useState(1)
   const [historyLoading, setHistoryLoading] = useState(true)
   const [historyError, setHistoryError] = useState('')
+  // Search within this item's history (name, department, notes…). The server does the matching, so every page is searched.
+  const [historyText, setHistoryText] = useState('') // what is in the box
+  const [historySearch, setHistorySearch] = useState('') // what was last asked for (follows the box after a short pause)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setHistorySearch(historyText.trim())
+      setHistoryPage(1)
+    }, 300)
+    return () => clearTimeout(t)
+  }, [historyText])
   const [kitPage, setKitPage] = useState(1)
   const [kitSearch, setKitSearch] = useState('')
   // Anything that changes what is in store (sets, loose pieces, pieces out) must reload the history
@@ -136,6 +146,8 @@ export default function ItemDetail() {
     setHistoryPage(1)
     setKitPage(1)
     setKitSearch('')
+    setHistoryText('')
+    setHistorySearch('')
   }, [id])
   useEffect(() => setHistoryPage(1), [pieceFilter])
   // the opened / repacked list follows the chosen piece ('all' and 'whole kit' both show the kit-level lines)
@@ -146,7 +158,7 @@ export default function ItemDetail() {
   useEffect(() => {
     if (pieceEvents.lastPage) setEventsPage(pieceEvents.lastPage)
   }, [pieceEvents.lastPage])
-  useEffect(() => setSelected(new Set()), [id, historyPage, pieceFilter])
+  useEffect(() => setSelected(new Set()), [id, historyPage, pieceFilter, historySearch])
   useEffect(() => setKitPage(1), [kitSearch])
 
   // Department names for the edit-details datalist (admin only)
@@ -177,6 +189,7 @@ export default function ItemDetail() {
         itemId: id,
         withTotal: 1,
         ...(isKit && pieceFilter !== 'all' ? { piece: pieceFilter } : {}),
+        ...(historySearch ? { search: historySearch } : {}),
         limit: HISTORY_PAGE_SIZE,
         offset: (historyPage - 1) * HISTORY_PAGE_SIZE,
       })
@@ -192,7 +205,7 @@ export default function ItemDetail() {
     return () => {
       live = false
     }
-  }, [id, stamp, historyPage, pieceFilter, isKit, reloadTick])
+  }, [id, stamp, historyPage, pieceFilter, historySearch, isKit, reloadTick])
   const txns = history.rows
   const movableRows = txns.filter((t) => isMovable(t))
   const selectedRows = txns.filter((t) => selected.has(t.id))
@@ -222,6 +235,7 @@ export default function ItemDetail() {
       const chunk = await api.getTransactions({
         itemId: id,
         ...(isKit && pieceFilter !== 'all' ? { piece: pieceFilter } : {}),
+        ...(historySearch ? { search: historySearch } : {}), // a searched list exports what it lists
         ...(from ? { from } : {}),
         ...(to ? { to } : {}),
         ...(from || to ? { tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } : {}), // a day = the viewer's own day
@@ -342,7 +356,7 @@ export default function ItemDetail() {
         { label: 'Category', value: item.category },
         ...transactionsOverview(filterByDateRange(all, 'createdAt', exportFrom, exportTo)),
       ],
-      filters: [`Item: ${item.name} (${item.sku})`, ...(pieceFiltered ? [`Piece: ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}`] : [])],
+      filters: [`Item: ${item.name} (${item.sku})`, ...(historySearch ? [`Search: "${historySearch}"`] : []), ...(pieceFiltered ? [`Piece: ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}`] : [])],
     })
   }
 
@@ -383,7 +397,7 @@ export default function ItemDetail() {
         { label: 'Category', value: item.category },
         ...transactionsOverview(list),
       ],
-      filters: [`Item: ${item.name} (${item.sku})`, ...(pieceFiltered ? [`Piece: ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}`] : [])],
+      filters: [`Item: ${item.name} (${item.sku})`, ...(historySearch ? [`Search: "${historySearch}"`] : []), ...(pieceFiltered ? [`Piece: ${pieceFilterLabel(pieceFilter, item.components, removedPieces)}`] : [])],
     })
   }
 
@@ -733,7 +747,7 @@ export default function ItemDetail() {
               </Select>
             )}
             <ColumnPicker small note="Exports (CSV, Excel, PDF) use the columns ticked here." columns={HISTORY_COLUMNS.filter((c) => c.key !== 'piece' || isKit)} visible={hcols.visible} onChange={hcols.setVisible} onReset={hcols.reset} onSelectAll={hcols.selectAll} />
-            <ExportButton small title="Export history" withRange rangeLabel="Transaction date" onExport={handleExport} />
+            <ExportButton small title="Export history" scope={historySearch ? [`Only entries matching "${historySearch}"`] : undefined} withRange rangeLabel="Transaction date" onExport={handleExport} />
           </div>
         </div>
 
@@ -763,13 +777,20 @@ export default function ItemDetail() {
           </div>
         )}
 
+        <div className="border-b border-slate-100 px-5 py-3">
+          <SearchBar value={historyText} onChange={setHistoryText} placeholder="Search name, department, notes…" ariaLabel="Search this item's history" />
+          {historySearch && !historyLoading && !historyError && (
+            <p className="mt-1.5 text-xs text-slate-500" role="status">{history.total} matching {history.total === 1 ? 'entry' : 'entries'}</p>
+          )}
+        </div>
+
         {historyError ? (
           <p className="px-5 py-10 text-center text-sm text-red-600">{historyError}</p>
         ) : txns.length === 0 && historyLoading ? (
           <RowsSkeleton rows={5} label="Loading history" />
         ) : txns.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-slate-400">
-            {pieceFiltered ? 'Nothing has been issued, returned or received for this selection yet' : 'No transactions yet'}
+            {historySearch ? `Nothing in this history matches "${historySearch}"` : pieceFiltered ? 'Nothing has been issued, returned or received for this selection yet' : 'No transactions yet'}
           </p>
         ) : (
           <div className="overflow-x-auto">
