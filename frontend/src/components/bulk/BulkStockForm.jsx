@@ -24,6 +24,7 @@ import { useUnsavedChanges } from '../../hooks/useUnsavedChanges'
 import { useUndoToast } from '../../hooks/useUndoToast'
 import useListNavigation from '../../hooks/useListNavigation'
 import EventPeriodField from '../EventPeriodField'
+import IssueRequestAdvisory from '../requests/IssueRequestAdvisory'
 import BackdateField from '../BackdateField'
 import DueDateField from '../DueDateField'
 import { BAD_DUE_DATE, hasBadDueDate } from '../../utils/due'
@@ -736,6 +737,10 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
         )}
       </div>
 
+      {isIssue && head.purpose === 'event' && head.eventId && rows.length > 0 && (
+        <IssueRequestAdvisory eventId={head.eventId} lines={rows.map((r) => ({ itemId: r.line.itemId, base: r.base }))} />
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-slate-500">
           {lines.length ? `${lines.length} ${lines.length === 1 ? 'item' : 'items'}` : ''}
@@ -798,6 +803,9 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
               </li>
             ))}
           </ul>
+          {isIssue && head.purpose === 'event' && head.eventId && (
+            <IssueRequestAdvisory eventId={head.eventId} lines={rows.map((r) => ({ itemId: r.line.itemId, base: r.base }))} />
+          )}
           <div className="flex justify-end gap-3">
             <button type="button" className="btn-secondary" onClick={() => setConfirmOpen(false)}>Back</button>
             <button type="button" className="btn-primary" onClick={save} disabled={submitting} autoFocus>
