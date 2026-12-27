@@ -39,11 +39,12 @@ const remember = (id) => {
  *   withRange                     show the date-range controls (rangeLabel names the date being filtered)
  *   formats                       limit the choices, e.g. ['xlsx', 'csv']; default is all three
  *   hints                         optional per-type description that replaces the generic one, e.g. { csv: 'One row per person' }
+ *   extra                         optional controls of the caller's own, shown under the file types
  *   scope                         optional list of short lines saying exactly what the file will contain
  *                                 (e.g. ['37 issue entries', 'Search: \"tape\"']), shown above the file types
  */
 export default function ExportDialog({
-  open, title = 'Export', withRange = false, rangeLabel = 'Date range', formats, hints, scope, onClose, onConfirm,
+  open, title = 'Export', withRange = false, rangeLabel = 'Date range', formats, hints, scope, extra, onClose, onConfirm,
 }) {
   const choices = EXPORT_FORMATS.filter((f) => !formats || formats.includes(f.id))
   const [fmt, setFmt] = useState(choices[0]?.id)
@@ -168,6 +169,8 @@ export default function ExportDialog({
             })}
           </div>
         </fieldset>
+
+        {extra}
 
         {withRange && (
           <>

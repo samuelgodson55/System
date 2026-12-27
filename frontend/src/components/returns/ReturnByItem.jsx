@@ -6,12 +6,15 @@ import { api } from '../../utils/api'
 import SearchBar from '../SearchBar'
 import Pagination from '../Pagination'
 import StatusBadge from '../StatusBadge'
+import ItemLink from './ItemLink'
+import { useUrlParams } from '../../hooks/useUrlParams'
 import { hasComponents } from '../../utils/kits'
 import { baseUnitLabel, piecesOut, plural } from '../../utils/returns'
 import { formatDate } from '../../utils/format'
 import { makeMatcher } from '../../utils/search'
 
 const PAGE_SIZE = 8
+const DEFAULTS = { item: '' } // in the address, so Back from the item page keeps the choice
 const FILTERS = [
   { id: '', label: 'All' },
   { id: 'reusable', label: 'Reusable' },
@@ -27,7 +30,7 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
   const { items, units } = useInventory()
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
-  const [selectedId, setSelectedId] = useState(null)
+  const [{ item: selectedId }, setUrl] = useUrlParams(DEFAULTS)
 
   const [balances, setBalances] = useState([])
   const [total, setTotal] = useState(0)
@@ -67,7 +70,7 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
   useEffect(() => { load() }, [load, refreshKey])
 
   const choose = (item) => {
-    setSelectedId(item.id)
+    setUrl({ item: item.id })
     setPage(1)
     setBalSearch('')
     setError('')
@@ -142,7 +145,7 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <p className="font-medium">{selected.name}</p>
+              <p className="font-medium"><ItemLink id={selected.id}>{selected.name}</ItemLink></p>
               <StatusBadge status={selected.itemType}>{selected.itemType}</StatusBadge>
             </div>
             <p className="text-xs text-slate-400">
@@ -151,7 +154,7 @@ export default function ReturnByItem({ onReturn, refreshKey }) {
             </p>
           </div>
         </div>
-        <button type="button" onClick={() => { setSelectedId(null); setBalances([]) }} className="text-sm text-primary-600 hover:underline">
+        <button type="button" onClick={() => { setUrl({ item: '' }); setBalances([]) }} className="text-sm text-primary-600 hover:underline">
           Change item
         </button>
       </div>

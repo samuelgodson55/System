@@ -25,6 +25,8 @@ import { useUndoToast } from '../../hooks/useUndoToast'
 import useListNavigation from '../../hooks/useListNavigation'
 import EventPeriodField from '../EventPeriodField'
 import BackdateField from '../BackdateField'
+import DueDateField from '../DueDateField'
+import { BAD_DUE_DATE, hasBadDueDate } from '../../utils/due'
 import { occurredFields, momentError, describeMoment } from '../../utils/occurredAt'
 import { toast } from '../../utils/toast'
 import { makeMatcher } from '../../utils/search'
@@ -44,6 +46,7 @@ const EMPTY_HEAD = {
   reference: '',
   handedBy: '',
   notes: '',
+  dueDate: '', // issue: optional "return by" date for every line
 }
 
 /**
@@ -219,6 +222,9 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
     return { line: l, item, qty, base, problem }
   })
   const incomplete = rows.filter((r) => r.problem).length
+  // "Return by" only applies to lines that are expected back
+  const canHaveDue = isIssue && rows.some((r) => r.item && r.item.itemType !== 'consumable')
+  const mixedDue = canHaveDue && rows.some((r) => r.item?.itemType === 'consumable')
   // parts received from a department only show in the register when their category is marked as recovered parts
   const notTracked = !isIssue && head.source === 'department' && categoryRecords.length > 0
     ? rows.filter((r) => r.item && !isTrackedCategory(categoryRecords, r.item.category)).length
@@ -244,6 +250,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
     clear()
     if (!lines.length) return setFormError('Add at least one item')
     if (momentError(when)) return setFormError(momentError(when))
+    if (canHaveDue && hasBadDueDate(head.dueDate, 'bulk')) return setFormError(BAD_DUE_DATE)
     setShowAll(true)
     const hp = headProblems()
     if (incomplete) {
@@ -270,6 +277,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
         ? {
             recipient: head.recipient,
             department: head.department,
+            dueDate: (canHaveDue && head.dueDate) || undefined,
             source: head.purpose,
             eventId: head.purpose === 'event' ? head.eventId : undefined,
             eventPhase: head.purpose === 'event' && head.eventId && head.eventPhase ? head.eventPhase : undefined,
@@ -286,8 +294,6 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
       const purpose = isIssue
         ? purposeText(payload.source, events.find((e) => e.id === payload.eventId)?.name, payload.eventPhase)
         : ''
-      // whole kit sets received can be undone; a kit issued here lists no contents, which the server can't reverse
-      const undoable = !res.replayed && (!isIssue || res.lines.every((l) => itemsById.get(l.itemId)?.itemType !== 'kit'))
       notify({
         message: (
           <>
@@ -296,7 +302,7 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
             {purpose && <> for <strong>{purpose}</strong></>}
           </>
         ),
-        ids: undoable ? res.lines.map((l) => l.transactionId) : null,
+        ids: res.replayed ? null : res.lines.map((l) => l.transactionId),
         itemIds: res.lines.map((l) => l.itemId),
         undoneMessage: `Undone – the ${res.count} ${res.count === 1 ? 'entry was' : 'entries were'} taken back and stock restored.`,
         onUndone: () => {
@@ -578,6 +584,12 @@ export default function BulkStockForm({ mode, onSaved, onViewHistory, initialSou
               />
             )}
           </>
+        )}
+        {canHaveDue && (
+          <div>
+            <DueDateField scope="bulk" value={head.dueDate} from={when?.date} onChange={(v) => set({ dueDate: v })} />
+            {mixedDue && <p className="mt-1 text-xs text-slate-500">Applies to the non-consumable lines only.</p>}
+          </div>
         )}
         <BackdateField value={when} onChange={setWhen} />
         <div>

@@ -42,6 +42,9 @@ import Breadcrumbs from './Breadcrumbs'
 import RouteEffects from './RouteEffects'
 import ErrorBoundary from './ErrorBoundary'
 import UndoBanners from './UndoBanners'
+import DueAlert from './DueAlert'
+import { useDueReminders } from '../hooks/useDueReminders'
+import { canOperateStock } from '../utils/permissions'
 import Toaster from './Toaster'
 import { PageSkeleton } from './Skeleton'
 import { useInventory } from '../context/InventoryContext'
@@ -64,7 +67,7 @@ const navGroups = [
       { to: '/inventory', icon: Package, label: 'Inventory' },
       { to: '/receive', icon: ArrowDownToLine, label: 'Receive Stock', stockOperatorOnly: true },
       { to: '/issue', icon: ArrowUpFromLine, label: 'Issue Stock', stockOperatorOnly: true },
-      { to: '/return', icon: RotateCcw, label: 'Return Stock', stockOperatorOnly: true },
+      { to: '/return', icon: RotateCcw, label: 'Return Stock', stockOperatorOnly: true, badge: 'due' },
       { to: '/stock-count', icon: ClipboardCheck, label: 'Stock Count' },
       { to: '/faults', icon: AlertTriangle, label: 'Faults & Missing', badge: 'faults' },
       { to: '/recovered-parts', icon: Recycle, label: 'Recovered Parts', needsTracking: true, badge: 'recovered' },
@@ -116,7 +119,8 @@ export default function Layout() {
   // the site being worked in replaces the old free-text "site location" wherever it was shown
   const siteLocation = activeSite?.name || brandingSite
   const faultSummary = useFaultSummary()
-  const { pendingWrites, categoryRecords } = useInventory()
+  const { pendingWrites, categoryRecords, items } = useInventory()
+  const due = useDueReminders(canOperateStock(user?.role), siteKey, items)
   // the Recovered Parts entry appears once a category is marked as recovered parts (administrators always see it, to set it up)
   const hasTrackedCategory = categoryRecords.some((c) => c.trackReturns)
   const { startTour } = useTour()
@@ -279,6 +283,12 @@ export default function Layout() {
                             title={`${overdueParts.overdueItems} item${overdueParts.overdueItems === 1 ? '' : 's'} waiting 30 days or more for a decision or action`}
                           >
                             {overdueParts.overdueItems}
+                          </span>
+                        )}
+                        {badge === 'due' && due.overdue + due.dueSoon > 0 && (
+                          <span title={`${due.overdue} overdue, ${due.dueSoon} due soon`}
+                            className={`ml-auto rounded-full px-2 py-0.5 text-xs font-semibold ${due.overdue ? 'bg-red-500 text-white' : 'bg-amber-400 text-slate-900'}`}>
+                            {due.overdue + due.dueSoon}
                           </span>
                         )}
                         {badge === 'faults' && faultSummary.open > 0 && (
@@ -455,6 +465,7 @@ export default function Layout() {
             <NavLink to="/profile" className="font-medium underline">Create them now</NavLink>
           </div>
         )}
+        <DueAlert siteKey={siteKey} overdue={due.overdue} dueSoon={due.dueSoon} />
         <UndoBanners resetKey={`${siteKey}:${location.pathname}`} />
         <RouteEffects scroller={mainRef} focusTarget={mainRef} title={screenTitle} />
         <main id="main-content" ref={mainRef} tabIndex={-1} className="relative flex-1 overflow-y-auto p-4 pb-6 outline-none sm:p-6 lg:px-8 lg:py-7">

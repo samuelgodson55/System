@@ -12,12 +12,17 @@ import { formatDate } from '../../utils/format'
 import { plural } from '../../utils/returns'
 import OutstandingQuantity from './OutstandingQuantity'
 import OutstandingDetailModal from './OutstandingDetailModal'
+import PersonReturnCard from './PersonReturnCard'
+import ItemLink from './ItemLink'
+import { useUrlParams, toPage, oneOf } from '../../hooks/useUrlParams'
 import { RowsSkeleton } from '../Skeleton'
 
 const PAGE_SIZE = 6
 // lines shown per person/item card; the rest open in the detail dialog so a card never grows unbounded
 const PREVIEW_LINES = 5
 const DAYS = 30
+// kept in the address, so coming back from an item's page shows the same list
+const DEFAULTS = { show: 'expected', group: 'recipient', dept: '', q: '', page: '1' }
 
 const TYPES = [
   { id: 'expected', label: 'Expected back', hint: 'Reusable items and tool kits' },
@@ -65,7 +70,7 @@ function LineRow({ line, byItem, byDept, onReturn }) {
     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
       <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="truncate text-sm font-medium">{title}</p>
+          <p className="truncate text-sm font-medium">{byItem ? title : <ItemLink id={line.itemId}>{title}</ItemLink>}</p>
           {!byItem && isConsumable && <StatusBadge status="consumable">consumable</StatusBadge>}
           {!byItem && line.itemType === 'kit' && <Wrench className="h-3.5 w-3.5 text-indigo-500" aria-label="Tool kit" />}
         </div>
@@ -85,17 +90,23 @@ function LineRow({ line, byItem, byDept, onReturn }) {
 }
 
 /**
- * One screen with everything that is currently out, by person or by item, with a Return
- * button on every line and "Return everything" for a person.
+ * One screen with everything that is currently out. By person, each card is a checklist that
+ * returns several items at once; by item or department, every line has a Return button.
  * `refreshKey` changes whenever a return has been saved, so the list reloads itself.
  */
-export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey }) {
-  const [type, setType] = useState('expected')
-  const [groupBy, setGroupBy] = useState('recipient')
-  const [department, setDepartment] = useState('')
-  const [search, setSearch] = useState('')
-  const [debounced, setDebounced] = useState('')
-  const [page, setPage] = useState(1)
+export default function OutstandingOverview({ onReturn, onReturned, refreshKey }) {
+  const [url, setUrl] = useUrlParams(DEFAULTS)
+  const type = oneOf(url.show, TYPES.map((t) => t.id), 'expected')
+  const groupBy = oneOf(url.group, GROUPS.map((g) => g.id), 'recipient')
+  const department = url.dept
+  const debounced = url.q
+  const page = toPage(url.page)
+  const setType = (v) => setUrl({ show: v, page: 1 })
+  const setGroupBy = (v) => setUrl({ group: v, page: 1 })
+  const setDepartment = (v) => setUrl({ dept: v, page: 1 })
+  const setPage = useCallback((v) => setUrl({ page: v }), [setUrl])
+  const [search, setSearch] = useState(url.q)
+  useEffect(() => { setSearch((s) => (s.trim() === url.q ? s : url.q)) }, [url.q]) // Back / Forward
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -107,9 +118,10 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
   const [fixing, setFixing] = useState(null)
 
   useEffect(() => {
-    const t = setTimeout(() => { setDebounced(search.trim()); setPage(1) }, 300)
+    if (search.trim() === url.q) return undefined
+    const t = setTimeout(() => setUrl({ q: search.trim(), page: 1 }, { replace: true }), 300)
     return () => clearTimeout(t)
-  }, [search])
+  }, [search, url.q, setUrl])
 
   const load = useCallback(async () => {
     const id = ++reqId.current // ignore answers that arrive after a newer request
@@ -129,7 +141,7 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
     } finally {
       if (id === reqId.current) setLoading(false)
     }
-  }, [type, groupBy, debounced, page, department])
+  }, [type, groupBy, debounced, page, department, setPage])
 
   useEffect(() => { load() }, [load, refreshKey])
 
@@ -151,47 +163,48 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
     <div className="card">
       <div className="space-y-3 border-b border-slate-100 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Chips label="Show" options={TYPES} value={type} onChange={(v) => { setType(v); setPage(1) }} />
+          <Chips label="Show" options={TYPES} value={type} onChange={setType} />
           <div className="flex items-center gap-2">
-            <Chips label="Group" options={GROUPS} value={groupBy} onChange={(v) => { setGroupBy(v); setPage(1) }} />
+            <Chips label="Group" options={GROUPS} value={groupBy} onChange={setGroupBy} />
             <button type="button" className="btn-ghost px-2 py-1.5" onClick={load} title="Refresh" aria-label="Refresh">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-slate-400">Export what is listed (all pages)</p>
-          <ServerExportButtons
-            dataset="outstanding"
-            title="Stock currently out"
-            params={{ outType: type, search: debounced, days: DAYS, ...(department ? { department } : {}) }}
-            disabled={!data || data.total === 0}
-          />
-        </div>
         <SearchBar value={search} onChange={setSearch} placeholder="Search person, department, item or kit piece…" />
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="out-department" className="text-xs font-medium text-slate-500">Department</label>
-          <Select
-            id="out-department"
-            className="input w-auto min-w-[11rem] py-1.5 text-sm"
-            value={department}
-            onChange={(e) => { setDepartment(e.target.value); setPage(1) }}
-          >
-            <option value="">All departments</option>
-            {departments.map((d) => (
-              <option key={d.name || '__none__'} value={d.name || '__none__'}>
-                {(d.name || 'No department')} ({d.people})
-              </option>
-            ))}
-            {department && department !== '__none__' && !departments.some((d) => d.name.toLowerCase() === department.toLowerCase()) && (
-              <option value={department}>{department} (0)</option>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="out-department" className="text-xs font-medium text-slate-500">Department</label>
+            <Select
+              id="out-department"
+              className="input w-auto min-w-[11rem] py-1.5 text-sm"
+              value={department}
+              onChange={(e) => setDepartment(e.target.value)}
+            >
+              <option value="">All departments</option>
+              {departments.map((d) => (
+                <option key={d.name || '__none__'} value={d.name || '__none__'}>
+                  {(d.name || 'No department')} ({d.people})
+                </option>
+              ))}
+              {department && department !== '__none__' && !departments.some((d) => d.name.toLowerCase() === department.toLowerCase()) && (
+                <option value={department}>{department} (0)</option>
+              )}
+            </Select>
+            {department && (
+              <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => setDepartment('')}>
+                Clear
+              </button>
             )}
-          </Select>
-          {department && (
-            <button type="button" className="btn-ghost px-2 py-1 text-xs" onClick={() => { setDepartment(''); setPage(1) }}>
-              Clear
-            </button>
-          )}
+          </div>
+          <div title="Export what is listed (all pages)">
+            <ServerExportButtons
+              dataset="outstanding"
+              title="Stock currently out"
+              params={{ outType: type, search: debounced, days: DAYS, ...(department ? { department } : {}) }}
+              disabled={!data || data.total === 0}
+            />
+          </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <span>{typeHint}</span>
@@ -250,7 +263,10 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
         ) : (
           <div className={`space-y-3 transition-opacity ${loading ? 'opacity-60' : ''}`}>
             {data?.groups.map((g) => {
-              const returnable = g.lines.filter((l) => l.itemType !== 'consumable')
+              // (the grouping of the data on screen, which lags the chips for a moment while loading)
+              if (data.groupBy === 'recipient') {
+                return <PersonReturnCard key={g.key} group={g} onView={() => setDetailKey(g.key)} onOptions={onReturn} onReturned={onReturned} />
+              }
               return (
                 <section key={g.key} className="overflow-hidden rounded-lg border border-slate-200">
                   <header className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-2.5">
@@ -259,14 +275,18 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
                         {byItem ? <Package className="h-4 w-4 text-indigo-500" /> : byDept ? <Building2 className="h-4 w-4 text-emerald-600" /> : <User className="h-4 w-4 text-slate-500" />}
                       </div>
                       <div className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => setDetailKey(g.key)}
-                          title="View everything listed"
-                          className="block max-w-full truncate text-left text-sm font-semibold hover:text-primary-700 hover:underline focus-visible:underline"
-                        >
-                          {g.label}
-                        </button>
+                        {byItem ? (
+                          <p className="truncate text-sm font-semibold"><ItemLink id={g.key}>{g.label}</ItemLink></p>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setDetailKey(g.key)}
+                            title="View everything listed"
+                            className="block max-w-full truncate text-left text-sm font-semibold hover:text-primary-700 hover:underline focus-visible:underline"
+                          >
+                            {g.label}
+                          </button>
+                        )}
                         <p className="truncate text-xs text-slate-400">
                           {byDept ? '' : byItem ? `${g.sublabel} · ` : g.sublabel ? `${g.sublabel} · ` : ''}
                           {byDept ? `${g.sublabel} · ` : ''}
@@ -274,11 +294,6 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
                         </p>
                       </div>
                     </div>
-                    {!byItem && !byDept && returnable.length > 1 && (
-                      <button type="button" className="btn-ghost shrink-0 px-2.5 py-1.5 text-primary-700" onClick={() => onReturnAll(g)}>
-                        Return all ({returnable.length})
-                      </button>
-                    )}
                   </header>
                   <div className="divide-y divide-slate-100">
                     {g.lines.slice(0, PREVIEW_LINES).map((l) => (
@@ -315,7 +330,6 @@ export default function OutstandingOverview({ onReturn, onReturnAll, refreshKey 
         byDept={byDept}
         onClose={() => setDetailKey(null)}
         onReturn={(l, opts) => { setDetailKey(null); onReturn(l, opts) }}
-        onReturnAll={(g) => { setDetailKey(null); onReturnAll(g) }}
       />
     </div>
   )

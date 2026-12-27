@@ -7,6 +7,7 @@ import RecipientCombobox from './RecipientCombobox'
 import { useRecipients } from '../hooks/useRecipients'
 import { formatDateTime } from '../utils/format'
 import { isMovable, placeOf } from '../utils/ledgerPlace'
+import { BAD_DUE_DATE, DUE_CHANGED, hasBadDueDate } from '../utils/due'
 import { dateToMoment, localDateStr, momentError, momentToDate } from '../utils/occurredAt'
 
 /**
@@ -27,6 +28,7 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
     counterparty: '',
     eventId: '',
   })
+  const [dueDate, setDueDate] = useState('') // issues only: the "return by" date
   const [when, setWhen] = useState({ date: '', time: '' }) // the line's date & time, in the admin's own clock
   const [whenStart, setWhenStart] = useState('')
   const [restore, setRestore] = useState(false) // put back the time it was really entered
@@ -54,6 +56,7 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
     setWhen(m)
     setWhenStart(`${m.date} ${m.time}`)
     setRestore(false)
+    setDueDate(txn.dueDate || '')
     setError('')
     setDirty(false)
   }, [txn])
@@ -74,6 +77,9 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
   const placeMovable = isMovable(txn) // site / event is changed with the Move dialog, not typed here
   const place = placeOf(txn, events)
 
+  // a whole-kit issue is dated on its set line, not on the piece lines under it
+  const canHaveDue = txn.type === 'issue' && !isDisposal && !txn.parentTxnId && !!item && item.itemType !== 'consumable'
+
   const whenChanged = !restore && `${when.date} ${when.time}` !== whenStart
   const whenError = whenChanged ? momentError(when) : ''
   const original = txn.recordedAt ? dateToMoment(txn.recordedAt) : null
@@ -86,6 +92,7 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
   const save = async (e) => {
     e.preventDefault()
     if (whenError) return setError(whenError)
+    if (canHaveDue && hasBadDueDate(dueDate, 'edit')) return setError(BAD_DUE_DATE)
     if (isIssueOrReturn && !f.recipient.trim()) {
       return setError('Issue and return entries need a recipient')
     }
@@ -104,8 +111,10 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
         ...(placeMovable ? {} : { eventId: f.eventId || null }),
         ...(restore ? { restoreOriginalTime: true } : {}),
         ...(whenChanged && momentToDate(when) ? { occurredAt: momentToDate(when).toISOString() } : {}),
+        ...(canHaveDue && dueDate !== (txn.dueDate || '') ? { dueDate: dueDate || null } : {}),
       }
       await api.updateTransaction(txn.id, body)
+      window.dispatchEvent(new Event(DUE_CHANGED)) // the date, person or time may have changed
       setDirty(false)
       onSaved?.()
       onClose?.()
@@ -166,6 +175,12 @@ export default function EditTransactionModal({ txn, item, events = [], departmen
           )}
           {whenChanged && !whenError && <p className="mt-1 text-xs text-amber-800">Reports and history will show the new date &amp; time. Stock is not affected.</p>}
         </div>
+
+        {canHaveDue && (
+          <Field label="Return by" optional hint="Clear the box to remove the date">
+            {({ id }) => <DateInput id={id} data-due-date="edit" value={dueDate} min={dateToMoment(txn.createdAt)?.date} onChange={(e) => { setDueDate(e.target.value); setDirty(true) }} />}
+          </Field>
+        )}
 
         {!isDisposal && (isIssueOrReturn || f.recipient) && (
           <Field label="Recipient" required={isIssueOrReturn}>

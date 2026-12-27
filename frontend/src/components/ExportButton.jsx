@@ -10,11 +10,12 @@ import ExportDialog from './ExportDialog'
  *                                Return an error string (or a promise of one) to keep the dialog open and show it.
  *   small                        the compact size used in card headers
  *   hints                        optional per-type descriptions shown in the dialog, e.g. { csv: 'One row per person' }
+ *   extra                        optional extra controls (e.g. a tick box) shown in the dialog
  *   scope                        optional lines shown in the dialog saying exactly what the file will contain
  *   label                        the button text; name what it exports ("Export issues") when a page has more than one
  */
 export default function ExportButton({
-  onExport, title = 'Export', withRange = false, rangeLabel, formats, hints, scope, disabled = false, small = false,
+  onExport, title = 'Export', withRange = false, rangeLabel, formats, hints, scope, extra, disabled = false, small = false,
   label = 'Export', busy = false, className = '',
 }) {
   const [open, setOpen] = useState(false)
@@ -38,6 +39,7 @@ export default function ExportButton({
         formats={formats}
         hints={hints}
         scope={scope}
+        extra={extra}
         onClose={() => setOpen(false)}
         onConfirm={onExport}
       />
